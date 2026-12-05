@@ -24,10 +24,12 @@ URGENCY = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'unrated': 4}
 IMPACT = {'severe': 0, 'high': 1, 'moderate': 2, 'low': 3, 'indirect': 4, 'unrated': 5}
 TARGET = {'THIS': 0, 'NEXT': 1, 'LATER': 2, 'SOMEDAY': 3, 'Unassigned': 4}
 DEFAULT_COLUMNS = ['id', 'finding', 'target', 'status', 'ux', 'owner', 'next']
-COLUMNS = ['rank', 'id', 'ledger', 'blocker', 'target', 'finding', 'urgency', 'ux', 'status', 'effort', 'roi', 'owner', 'next', 'verification', 'last_checked', 'reconciliation', 'readiness', 'likelihood', 'onestar']
+COLUMNS = ['rank', 'id', 'ledger', 'blocker', 'target', 'finding', 'urgency', 'ux', 'status', 'effort', 'roi', 'owner', 'next', 'verification', 'last_checked', 'reconciliation', 'readiness', 'likelihood', 'onestar', 'blast', 'risk_fix', 'risk_no_fix']
 OWNER_KINDS = {'user', 'assistant', 'person', 'team', 'unassigned'}
 OWNER_SOURCES = {'recorded', 'explicit', 'suggested'}
-SORTS = ['blocker', 'urgency', 'ux', 'target', 'effort', 'roi', 'id', 'ledger', 'status']
+SORTS = ['blocker', 'urgency', 'ux', 'target', 'effort', 'roi', 'id', 'ledger', 'status', 'blast', 'risk_fix', 'risk_no_fix']
+MARKER_STYLES = ('emoji', 'shapes')
+DEFAULT_STALE_AFTER = 3  # days before an annotation's as_of reads as stale
 EFFORT = {'trivial': 0, 'small': 1, 'medium': 2, 'large': 3, 'unrated': 4}
 EFFORT_WORDS = {'triv': 'trivial', 'trivial': 'trivial', 'sml': 'small', 'small': 'small',
                 'med': 'medium', 'medium': 'medium', 'lrg': 'large', 'large': 'large'}
@@ -51,12 +53,35 @@ LIKELIHOOD_BAND = parse_status.LIKELIHOOD_BAND
 ONESTAR_ORDER = (('🔴', 0), ('🟡', 1), ('🟢', 2), ('⚪', 3))
 
 
-def likelihood_label(value, basis):
+# --marker-style shapes (or report_marker_style: shapes in the registry) swaps the
+# colored band dots for shapes, so a reader who cannot tell red from green still sees
+# the band: ▲ upper, ◆ middle, ▽ lower, ○ none. The word stays beside every marker,
+# and the shape colors avoid green (red, blue, gray), so green never sits beside red.
+SHAPE_FOR_DOT = {'🔴': ('▲', 'high'), '🟠': ('▲', 'high'), '🟡': ('◆', 'mid'),
+                 '🟢': ('▽', 'low'), '⚪': ('○', 'low')}
+RISK_SHAPE = {'critical': ('▲▲', 'high'), 'high': ('▲', 'high'), 'medium': ('◆', 'mid'),
+              'low': ('▽', 'low'), 'cosmetic': ('▽', 'low'), 'none': ('▽', 'low')}
+
+
+def mark(shape, band):
+    """A shape marker; hidden from screen readers because the word beside it carries the level."""
+    return f'<span class="mark mark-{band}" aria-hidden="true">{shape}</span>'
+
+
+def shape_dots(escaped):
+    """Swap the band dots in already-escaped text for shape markers."""
+    for dot, (shape, band) in SHAPE_FOR_DOT.items():
+        escaped = escaped.replace(dot, mark(shape, band))
+    return escaped
+
+
+def likelihood_label(value, basis, style='emoji'):
     """HTML for a likelihood rating: band glyph and word, e.g. "🟢 Rare (reviewed)"."""
-    return html.escape(parse_status.likelihood_text(value, basis))
+    text = html.escape(parse_status.likelihood_text(value, basis))
+    return shape_dots(text) if style == 'shapes' else text
 
 
-def onestar_label(text):
+def onestar_label(text, style='emoji'):
     """HTML for a ledger 1-Star Risk cell: its band line only, e.g. "🟡 Watch (mid)".
 
     The ledger writes the cell as `strip`<br>band line; the code-span strip is
@@ -65,8 +90,92 @@ def onestar_label(text):
     for part in re.split(r'<br\s*/?>', text or '', flags=re.I):
         words = re.sub(r'`[^`]*`', '', part).strip()
         if words:
-            parts.append(html.escape(words))
+            parts.append(shape_dots(html.escape(words)) if style == 'shapes' else html.escape(words))
     return '<br>'.join(parts) or 'Not rated'
+
+
+# Blast Radius, Risk: Fix and Risk: No Fix are free text in the ledger ("🟢 Low — one
+# view", "2-5 files (sync engine)"). The report reads the level word near the start and
+# keeps the rest as a short note. The ledger's colored dots are dropped where a word
+# exists, because they vary for the same word (🟢 Medium beside 🟡 Medium); a cell with
+# a dot and no word is read from the dot, and its note says so.
+RISK_LEVELS = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'cosmetic': 4, 'none': 4}
+# The level word must open the cell: "Flat, low-affordance UI" names no level. A range
+# such as "Medium-High" reads as its first word, as Fix Effort's "Small-Med" does.
+_LEVEL = r'critical|crit|high|medium|med|low|cosmetic|none'
+RISK_WORD = re.compile(rf'^({_LEVEL})(?:-(?:{_LEVEL}))?(?![\w-])', re.I)
+DOT_LEVEL = {'🔴': 'high', '🟠': 'high', '🟡': 'medium', '🟢': 'low', '⚪': 'low'}
+GLYPH = re.compile('[\U0001F300-\U0001FAFF☀-➿⬀-⯿️]')
+NOT_RECORDED_SORT = 9999
+
+
+def cell_text(cell):
+    """A ledger cell as plain words: no emoji, <br> or Markdown emphasis."""
+    text = re.sub(r'<br\s*/?>', ' ', cell or '', flags=re.I)
+    text = plain(GLYPH.sub('', text))
+    return '' if not text.strip('—–- ') else ' '.join(text.split())
+
+
+def tidy_note(text):
+    """The rest of a cell after its level: no leading dash or colon, and parentheses
+    dropped only when one pair wraps the whole note, so "(zone migration) — re-scope"
+    keeps both of its parentheses."""
+    text = text.strip(' —–-:;,')
+    if text.startswith('(') and text.endswith(')') and text.count('(') == 1:
+        text = text[1:-1].strip()
+    return text
+
+
+def risk_reading(cell):
+    """(level, note, sort) for a Risk: Fix or Risk: No Fix cell; level '' when none is readable."""
+    text = cell_text(cell)
+    if not text:
+        return '', '', NOT_RECORDED_SORT
+    word = RISK_WORD.match(text)
+    if word:
+        level_ = {'crit': 'critical', 'med': 'medium'}.get(word[1].lower(), word[1].lower())
+        return level_, tidy_note(text[word.end():]), RISK_LEVELS[level_]
+    dot = re.match(r'[\s*]*(🔴|🟠|🟡|🟢|⚪)', cell or '')
+    if dot:
+        level_ = DOT_LEVEL[dot[1]]
+        return level_, "level read from the ledger's color dot; " + text, RISK_LEVELS[level_] + 0.5
+    return '', text, 5
+
+
+def blast_reading(cell):
+    """(size, note, sort) for a Blast Radius cell; sorts by the largest number in its size."""
+    text = cell_text(cell)
+    if not text:
+        return '', '', NOT_RECORDED_SORT
+    split = re.match(r'([^(—]*)(.*)$', text)
+    head, rest = split[1].strip(), tidy_note(split[2])
+    numbers = [int(n) for n in re.findall(r'\d+', head)]
+    if re.fullmatch(r'\d+(\s*-\s*\d+)?', head):
+        head += ' file' if head == '1' else ' files'
+    return head, rest, (max(numbers) if numbers else 999)
+
+
+def short_note(note, limit=90):
+    """A cell note cut to one or two lines, the full text kept in the hover title."""
+    if not note:
+        return ''
+    short = note if len(note) <= limit else note[:limit - 1].rsplit(' ', 1)[0] + '…'
+    return f'<small class="cellnote" title="{E(note, quote=True)}">{E(short)}</small>'
+
+
+def rating_html(col, cell, style):
+    """HTML for a Blast Radius, Risk: Fix or Risk: No Fix cell."""
+    if col == 'blast':
+        head, note, _ = blast_reading(cell)
+        word, kind = E(head), 'size'   # often a phrase ("Every multi-device user"), so it wraps
+    else:
+        head, note, _ = risk_reading(cell)
+        word, kind = E(head.title()), 'level'
+        if head and style == 'shapes':
+            word = mark(*RISK_SHAPE[head]) + ' ' + word
+    if not head and not note:
+        return 'Not recorded'
+    return (f'<span class="{kind}">{word}</span>' if head else '') + short_note(note)
 
 
 def cells(line):
@@ -188,6 +297,9 @@ def read_ledger(path):
             section = line.lstrip('# ').strip()
         if not line.startswith('|'):
             continue
+        if DELIMITER.match(line):
+            # A table's |---| line: neither a header nor a row, so never an unread-row warning.
+            continue
         values = cells(line)
         if n < len(lines) and DELIMITER.match(lines[n]):
             headers = [plain(v).lower() for v in values]
@@ -229,6 +341,8 @@ def read_ledger(path):
                          blocker=evaluated['blocks_release'], completed=evaluated['completed'],
                          set_aside=evaluated['set_aside'], likelihood=evaluated['likelihood'] or '', basis=evaluated.get('basis') or '',
                          onestar=data.get('1-star risk', ''),
+                         blast=data.get('blast radius', ''), risk_fix=data.get('risk: fix', ''),
+                         risk_no_fix=data.get('risk: no fix', ''),
                          integrity_issues=evaluated['issues'],
                          ux='unrated', ux_basis='', owner='', next='', effort=column(data, ('fix effort', 'effort', 'est'), 'effort') or 'Unrated',
                          roi=column(data, ('roi',), 'roi'), vocab_key=str(path), original=data, notes=[], detail=details.get(ident,''),
@@ -250,14 +364,23 @@ def annotate(rows, annotations):
     keyed = {r['ledger']+'::'+r['id']: r for r in rows}
     allowed = {'ux','ux_basis','owner','owner_kind','owner_source','owner_basis','next','title','notes',
                'verification','verification_owed','last_checked','check_basis','dependencies',
-               'reconciliation','readiness','readiness_basis'}
+               'reconciliation','readiness','readiness_basis'} | set(CLAIMS)
     for key, note in annotations.items():
         if key not in keyed: raise ValueError(f'Annotation does not match an input row: {key}')
         if not isinstance(note, dict) or set(note)-allowed:
             raise ValueError(f'{key}: annotations can only add presentation fields, not change source status or target.')
         for field, value in note.items():
-            valid = (isinstance(value, list) and all(isinstance(v,str) for v in value)) if field=='notes' else (type(value) is bool if field=='verification_owed' else isinstance(value,str))
+            strings = isinstance(value, list) and all(isinstance(v,str) for v in value)
+            if field=='notes': valid = strings
+            elif field=='evidence_path': valid = isinstance(value,str) or strings
+            elif field=='verification_owed': valid = type(value) is bool
+            else: valid = isinstance(value,str)
             if not valid: raise ValueError(f'{key}: invalid annotation type for {field}.')
+        if 'claimed_status' in note and note['claimed_status'] not in CLAIMABLE:
+            raise ValueError(f"{key}: claimed_status must be one of {', '.join(sorted(CLAIMABLE))}.")
+        if note.get('as_of'):
+            try: dt.date.fromisoformat(note['as_of'])
+            except ValueError: raise ValueError(f'{key}: as_of must be an ISO date (YYYY-MM-DD).')
         if 'ux' in note and (note['ux'] not in IMPACT or (note['ux']!='unrated' and not note.get('ux_basis'))):
             raise ValueError(f'{key}: UX estimate needs a valid level and ux_basis.')
         for field, choices in [('owner_kind',OWNER_KINDS),('owner_source',OWNER_SOURCES),('readiness',{'ready','waiting','unknown'})]:
@@ -285,6 +408,45 @@ def annotate(rows, annotations):
         if row['status']=='done-unverified': row['verification_owed']=True
 
 
+# Checkable claims an annotation may carry. check_annotations() tests each one at build
+# time, so an annotation that has gone stale flags itself instead of waiting to be noticed.
+CLAIMS = ('claimed_status', 'evidence_path', 'as_of')
+CLAIMABLE = STATES | {'legacy-complete', 'unknown'}
+
+
+def check_annotations(rows, base_dir, stale_after, today):
+    """Turn an annotation's stale claims into a reconciliation reason. Returns (claims checked, rows flagged).
+
+    claimed_status must equal the ledger's status; each evidence_path must exist (a relative
+    path is read from base_dir, the annotations file's folder); as_of must be no more than
+    stale_after days before today. A mismatch is added to the row's reconciliation reason,
+    after any hand-written one. Status, target and release-gate membership never change."""
+    checked = flagged = 0
+    for r in rows:
+        reasons = []
+        claim = r.get('claimed_status')
+        if claim:
+            checked += 1
+            if claim != r['status']:
+                reasons.append(f"annotation says {claim}; ledger says @status:{r['status']}")
+        paths = r.get('evidence_path') or []
+        for item in ([paths] if isinstance(paths, str) else paths):
+            checked += 1
+            path = Path(item).expanduser()
+            if not path.is_absolute(): path = Path(base_dir) / path
+            if not path.exists():
+                reasons.append(f'evidence not found: {item}')
+        if r.get('as_of'):
+            checked += 1
+            age = (today - dt.date.fromisoformat(r['as_of'])).days
+            if age > stale_after:
+                reasons.append(f"annotation as_of {r['as_of']} is {age} days old (limit {stale_after})")
+        if reasons:
+            flagged += 1
+            r['reconciliation'] = '; '.join(([r['reconciliation']] if r.get('reconciliation') else []) + reasons)
+    return checked, flagged
+
+
 def project_settings(directory):
     """Read only the registry beside each input; no global identity guesses or cache writes."""
     spec=importlib.util.spec_from_file_location('unforget_report_registry',Path(__file__).with_name('registry.py'))
@@ -292,8 +454,11 @@ def project_settings(directory):
     config=registry.read_registry(Path(directory)).get('global', {}) or {}
     mode=config.get('report_user_label') or 'you'
     if mode not in {'you','name'}: raise ValueError('report_user_label must be you or name.')
+    markers=(config.get('report_marker_style') or 'emoji').strip().lower()
+    if markers not in MARKER_STYLES: raise ValueError('report_marker_style must be emoji or shapes.')
     return {'user_name':config.get('report_user_name') or '', 'user_label':mode,
-            'assistant_label':config.get('report_assistant_label') or 'Coding assistant'}
+            'assistant_label':config.get('report_assistant_label') or 'Coding assistant',
+            'marker_style':markers}
 
 
 def prepare_presentation(rows, settings=None):
@@ -329,7 +494,9 @@ def sort_key(row, fields):
     keys = dict(blocker=not row['blocker'], urgency=URGENCY[row['urgency']], ux=IMPACT[row['ux']],
                 target=TARGET[row['target']],
                 effort=EFFORT[effort_of(row)], roi=ROI[roi_of(row)],
-                id=row['id'], ledger=row['ledger'], status=row['status'])
+                id=row['id'], ledger=row['ledger'], status=row['status'],
+                blast=blast_reading(row.get('blast'))[2], risk_fix=risk_reading(row.get('risk_fix'))[2],
+                risk_no_fix=risk_reading(row.get('risk_no_fix'))[2])
     return tuple(keys[k] for k in fields)+(row['ledger'],row['line'])
 
 
@@ -418,6 +585,8 @@ def parser():
     p.add_argument('--sort',default='blocker,urgency,ux',help='Ordered comma-separated keys: '+','.join(SORTS))
     p.add_argument('--columns',default=','.join(DEFAULT_COLUMNS),help='Visible columns: '+','.join(COLUMNS))
     p.add_argument('--annotations',type=Path)
+    p.add_argument('--stale-after',type=int,default=DEFAULT_STALE_AFTER,metavar='DAYS',help=f'An annotation whose as_of is more than DAYS old needs reconciliation (default {DEFAULT_STALE_AFTER}).')
+    p.add_argument('--marker-style',choices=MARKER_STYLES,help='emoji (default) or shapes: ▲ ◆ ▽ markers instead of red/yellow/green dots, beside the same words. Overrides report_marker_style in the registry.')
     p.add_argument('--user-name',help='Explicit project user name; never inferred from paths or login names.')
     p.add_argument('--user-label',choices=['you','name'],help='Override the registry display preference for this report.')
     p.add_argument('--assistant-label',help='Override Coding assistant for this report.')
@@ -432,7 +601,9 @@ def render(rows, sources, warnings, args, total_blockers):
     template=(Path(__file__).resolve().parent.parent/'assets/html-report.html').read_text(encoding='utf-8')
     labels={'id':'ID','finding':'Item','ux':'User impact','blocker':'Release gate','effort':'Fix effort',
             'roi':'Value (ROI)', 'target':'Release target','owner':'Who acts next','next':'Next action','last_checked':'Last checked',
-            'verification':'Verification needed','reconciliation':'Needs reconciliation','likelihood':'Likelihood','onestar':'1-Star Risk'}
+            'verification':'Verification needed','reconciliation':'Needs reconciliation','likelihood':'Likelihood','onestar':'1-Star Risk',
+            'blast':'Blast radius','risk_fix':'Risk: Fix','risk_no_fix':'Risk: No Fix'}
+    style=getattr(args,'marker_style',None) or 'emoji'
     statuses={'done-unverified':'Awaiting verification','done-verified':'Verified complete','in-progress':'In progress',
               'legacy-complete':'Completed (legacy claim)','open':'Open','blocked':'Blocked','withdrawn':'Withdrawn','unknown':'Needs review'}
     heads=''.join(f'<th scope="col"><button data-col="{n}">{E(labels.get(k,k.title()))} ↕</button></th>' for n,k in enumerate(args.columns))
@@ -469,8 +640,9 @@ def render(rows, sources, warnings, args, total_blockers):
                     text={'suggested':'Suggested','recorded':'Recorded assignment','explicit':'Explicitly assigned'}[r['owner_source']]
                     value+=f'<small class="assignment {E(r["owner_source"])}">{text}</small>'
             elif col=='status':value=E(statuses[r['status']])
-            elif col=='likelihood':value=likelihood_label(r['likelihood'],r.get('basis'))
-            elif col=='onestar':value=onestar_label(r.get('onestar'))
+            elif col=='likelihood':value=likelihood_label(r['likelihood'],r.get('basis'),style)
+            elif col=='onestar':value=onestar_label(r.get('onestar'),style)
+            elif col in ('blast','risk_fix','risk_no_fix'):value=rating_html(col,r.get(col),style)
             else:value=E(value or 'Not recorded')
             sortvalue=sort_key(r,[col])[0] if col in SORTS else r.get(col,'')
             if col=='likelihood':sortvalue=f"{LIKELIHOOD_POS.get(r['likelihood'],99):02d}"
@@ -483,7 +655,7 @@ def render(rows, sources, warnings, args, total_blockers):
                'verification':r['verification_owed'],'reconciliation':bool(r['reconciliation'])}
         attrs=' '.join(f'data-{k}="{str(v).lower()}"' for k,v in flags.items())
         body.append(f'<tr data-source-order="{source_order[(r["ledger"], r["line"])]}" data-rank="{r["rank"]}" data-blocker="{str(r["blocker"]).lower()}" data-status="{E(r["status"])}" data-ledger="{E(r["ledger"])}" data-search="{E(search,quote=True)}" {attrs}>'+''.join(vals)+'</tr>')
-    criteria={k:getattr(args,k) for k in ['view','id','exclude_id','status','target','urgency','ledger','section','query','effort','roi','limit','blockers_only','include_set_aside','sort','columns'] if getattr(args,k,None)}
+    criteria={k:getattr(args,k) for k in ['view','id','exclude_id','status','target','urgency','ledger','section','query','effort','roi','limit','blockers_only','include_set_aside','sort','columns','marker_style'] if getattr(args,k,None)}
     options=lambda key: '<option value="">All</option>'+''.join(f'<option value="{E(v,quote=True)}">{E(statuses.get(v,v) if key=="status" else v)}</option>' for v in sorted({str(r[key]) for r in rows}))
     now=dt.datetime.now().astimezone()
     if getattr(args,'timezone',None):
@@ -510,6 +682,7 @@ def main():
         if not args.columns or set(args.columns)-set(COLUMNS) or len(set(args.columns))!=len(args.columns):raise ValueError('Unknown or duplicate column.')
         if 'finding' not in args.columns or 'id' not in args.columns:raise ValueError('Keep id and finding columns so provenance remains reachable.')
         if args.limit is not None and args.limit < 1:raise ValueError('--limit must be at least 1.')
+        if args.stale_after < 0:raise ValueError('--stale-after must be 0 or more days.')
         paths=[p.resolve() for p in args.file]
         if len(set(paths))!=len(paths) or len({p.name for p in paths})!=len(paths):raise ValueError('Input ledger paths and names must be distinct.')
         output=args.output.resolve()
@@ -525,13 +698,28 @@ def main():
             for field in ('user_name','user_label','assistant_label'):
                 if getattr(args,field,None) is not None: cfg[field]=getattr(args,field)
             settings[str(path.parent)]=cfg
-        if args.annotations:annotate(rows,json.loads(args.annotations.read_text(encoding='utf-8')))
+        # One page has one marker style: the flag wins; otherwise shapes if any input's registry asks for it.
+        if not args.marker_style:
+            args.marker_style='shapes' if any(c.get('marker_style')=='shapes' for c in settings.values()) else 'emoji'
+        if args.marker_style=='shapes':
+            args.note.append('Markers: ▲ upper band, ◆ middle, ▽ lower, ○ none; the word beside each marker gives the level.')
+        checks=None
+        if args.annotations:
+            annotate(rows,json.loads(args.annotations.read_text(encoding='utf-8')))
+            today=dt.date.today()
+            if args.timezone:
+                from zoneinfo import ZoneInfo
+                today=dt.datetime.now(ZoneInfo(args.timezone)).date()
+            checked,flagged=check_annotations(rows,args.annotations.resolve().parent,args.stale_after,today)
+            checks=dict(checked=checked,flagged=flagged)
+            args.note.append(f'Annotation checks: {checked} claim(s) checked against the ledger and disk; {flagged} row(s) need reconciliation (as_of limit {args.stale_after} days).'
+                             if checked else 'Annotation checks: no annotation carries a checkable claim (claimed_status, evidence_path or as_of).')
         prepare_presentation(rows,settings)
         selected=select(rows,args)
         report=render(selected,sources,warnings,args,sum(r['blocker'] for r in rows))
         warnings=warnings+selection_notes(args)   # still reported to the caller on stdout
         output.parent.mkdir(parents=True,exist_ok=True);output.write_text(report,encoding='utf-8')
-        print(json.dumps(dict(output=str(output),rows=len(selected),matched=args.select_info['matched'],unclassified=args.select_info['unclassified'],set_aside_hidden=args.select_info['set_aside_hidden'],blockers_in_report=sum(r['blocker'] for r in selected),blockers_in_inputs=sum(r['blocker'] for r in rows),warnings=warnings)))
+        print(json.dumps(dict(output=str(output),rows=len(selected),matched=args.select_info['matched'],unclassified=args.select_info['unclassified'],set_aside_hidden=args.select_info['set_aside_hidden'],blockers_in_report=sum(r['blocker'] for r in selected),blockers_in_inputs=sum(r['blocker'] for r in rows),annotation_checks=checks,marker_style=args.marker_style,warnings=warnings)))
     except (ValueError,OSError,TypeError,KeyError) as e:p.error(str(e))
 
 if __name__=='__main__':main()

@@ -261,4 +261,125 @@ class ActionReportTests(LedgerHelpers, unittest.TestCase):
         self.assertIn('href="UNFORGET.md"',out)
         self.assertNotIn('href="examples/UNFORGET.md"',out)
 
+
+RATED=('<!-- unforget-format: v2 -->\n## Audit\n'
+       '| # | Target | Finding | Urgency | Risk: Fix | Risk: No Fix | ROI | Blast Radius | Fix Effort | Status |\n'
+       '|---|---|---|---|---|---|---|---|---|---|\n')
+
+
+class SeparatorTests(LedgerHelpers, unittest.TestCase):
+    """F-U1: a table's |---| line is not a row, so it never reads as an unread row."""
+    def test_separator_lines_are_not_unread_rows(self):
+        text=('| A1 | NEXT | one | LOW | @status:open |\n\n## Later\n| # | Target | Finding | Urgency | Status |\n'
+              '| :--- | --- | ---: | :---: | --- |\n| A2 | NEXT | two | LOW | @status:open |')
+        rows,_,warnings=self.load(text)
+        self.assertEqual([r['id'] for r in rows],['A1','A2'])
+        self.assertFalse([w for w in warnings if 'was not read' in w],warnings)
+    def test_a_real_unreadable_row_is_still_reported(self):
+        _,_,warnings=self.load('| _none yet_ | | | | |\n| A1 | NEXT | one | LOW | @status:open |')
+        unread=[w for w in warnings if 'was not read' in w]
+        self.assertEqual(len(unread),1);self.assertIn('_none yet_',unread[0])
+
+
+class AnnotationCheckTests(LedgerHelpers, unittest.TestCase):
+    """Item 1: an annotation's checkable claims flag themselves when the ledger or disk disagrees."""
+    TODAY=h.dt.date(2026,12,5)
+    def checked(self,rows_text,note,stale_after=3):
+        rows,_,_=self.load(rows_text)
+        h.annotate(rows,{'UNFORGET.md::A1':note})
+        result=h.check_annotations(rows,self.tmp.name,stale_after,self.TODAY)
+        h.prepare_presentation(rows)
+        return rows[0],result
+    def test_claimed_status_mismatch_flags_without_changing_status(self):
+        row,(checked,flagged)=self.checked('| A1 | THIS | Fix | HIGH | @status:done-verified @verified:device |',{'claimed_status':'in-progress'})
+        self.assertEqual((checked,flagged),(1,1))
+        self.assertEqual(row['reconciliation'],'annotation says in-progress; ledger says @status:done-verified')
+        self.assertEqual(row['status'],'done-verified');self.assertEqual(row['readiness'],'unknown')
+    def test_matching_claims_do_not_flag(self):
+        (Path(self.tmp.name)/'note.md').write_text('evidence')
+        row,(checked,flagged)=self.checked('| A1 | THIS | Fix | HIGH | @status:open |',
+            {'claimed_status':'open','evidence_path':['note.md'],'as_of':'2026-12-03'})
+        self.assertEqual((checked,flagged),(3,0));self.assertEqual(row['reconciliation'],'')
+    def test_missing_evidence_and_stale_as_of_both_listed(self):
+        row,(checked,flagged)=self.checked('| A1 | THIS | Fix | HIGH | @status:open |',
+            {'evidence_path':'READY-gone.md','as_of':'2026-12-01','reconciliation':'Owner disputes scope.'})
+        self.assertEqual((checked,flagged),(2,1))
+        self.assertEqual(row['reconciliation'],'Owner disputes scope.; evidence not found: READY-gone.md; '
+                         'annotation as_of 2026-12-01 is 4 days old (limit 3)')
+        self.assertTrue(row['blocker'])
+    def test_stale_after_is_the_limit(self):
+        _,(_,flagged)=self.checked('| A1 | THIS | Fix | HIGH | @status:open |',{'as_of':'2026-12-01'},stale_after=4)
+        self.assertEqual(flagged,0)
+    def test_bad_claims_are_rejected(self):
+        rows,_,_=self.load('| A1 | THIS | Fix | HIGH | @status:open |')
+        for note in ({'claimed_status':'done'},{'as_of':'12/01/2026'},{'evidence_path':3}):
+            with self.assertRaises(ValueError):h.annotate(rows,{'UNFORGET.md::A1':note})
+    def test_command_line_reports_the_checks(self):
+        import json,subprocess,sys
+        self.path.write_text(HEADER+'| A1 | THIS | Fix | HIGH | @status:done-verified @verified:device |\n| A2 | NEXT | Two | LOW | @status:open |')
+        notes=Path(self.tmp.name)/'notes.json'
+        notes.write_text(json.dumps({'UNFORGET.md::A1':{'claimed_status':'open'},'UNFORGET.md::A2':{'claimed_status':'open'}}))
+        out=Path(self.tmp.name)/'r.html'
+        run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),'--view','all',
+                            '--annotations',str(notes)],capture_output=True,text=True)
+        self.assertEqual(run.returncode,0,run.stderr)
+        self.assertEqual(json.loads(run.stdout)['annotation_checks'],{'checked':2,'flagged':1})
+        page=out.read_text()
+        self.assertIn('data-reconciliation="true"',page);self.assertIn('2 claim(s) checked',page)
+
+
+class RatingColumnTests(LedgerHelpers, unittest.TestCase):
+    """Item 3: Blast Radius, Risk: Fix and Risk: No Fix as report columns."""
+    def test_readings(self):
+        self.assertEqual(h.risk_reading('🟢 **Low** — one view')[:2],('low','one view'))
+        self.assertEqual(h.risk_reading('Medium-High: sync engine')[:2],('medium','sync engine'))
+        self.assertEqual(h.risk_reading('🟡 Flat, low-affordance UI')[0],'medium')       # the word must open the cell
+        self.assertIn("color dot",h.risk_reading('🟡 Flat, low-affordance UI')[1])
+        self.assertEqual(h.risk_reading('Flat, low-affordance UI')[0],'')
+        self.assertEqual(h.risk_reading('—')[2],h.NOT_RECORDED_SORT)
+        self.assertEqual(h.blast_reading('2-5 (sync engine)')[:2],('2-5 files','sync engine'))
+        self.assertEqual(h.blast_reading('🟢 1')[0],'1 file')
+        self.assertEqual(h.risk_reading('🟡 Medium (zone migration) — re-scope')[1],'(zone migration) — re-scope')
+    def test_columns_render_and_sort(self):
+        rows,source,_=self.load('| A1 | NEXT | one | LOW | 🟢 Low | 🔴 **High** — data loss | Good | 2-5 | Sml | @status:open |\n'
+                                '| A2 | NEXT | two | LOW | 🟡 Medium | 🟢 Cosmetic | Fair | 12 files | Med | @status:open |',RATED)
+        args=self.args('--columns','id,finding,blast,risk_fix,risk_no_fix','--sort','risk_no_fix')
+        h.prepare_presentation(rows);selected=h.select(rows,args)
+        self.assertEqual([r['id'] for r in selected],['A1','A2'])
+        out=h.render(selected,[source],[],args,0)
+        for text in ('Blast radius','Risk: Fix','Risk: No Fix','2-5 files','data loss','>High<'):
+            self.assertIn(text,out)
+        self.assertEqual([r['id'] for r in h.select(rows,self.args('--sort','blast'))],['A1','A2'])
+    def test_missing_columns_read_not_recorded(self):
+        rows,source,_=self.load('| A1 | NEXT | one | LOW | @status:open |')
+        args=self.args('--columns','id,finding,risk_fix');h.prepare_presentation(rows)
+        self.assertIn('>Not recorded<',h.render(h.select(rows,args),[source],[],args,0))
+
+
+class MarkerStyleTests(LedgerHelpers, unittest.TestCase):
+    """F-U2: shapes instead of red/yellow/green dots, the word kept beside every marker."""
+    def test_shapes_replace_dots(self):
+        label=h.likelihood_label('probable','measured','shapes')
+        self.assertNotIn('🔴',label);self.assertIn('▲',label);self.assertIn('Probable (measured)',label)
+        self.assertIn('▽',h.likelihood_label('rare',None,'shapes'))
+        star=h.onestar_label('`risk‹★─›clear`<br>🟢 Clear','shapes')
+        self.assertNotIn('🟢',star);self.assertIn('Clear',star)
+    def test_emoji_stays_the_default(self):
+        self.assertEqual(h.likelihood_label('rare','reviewed'),'🟢 Rare (reviewed)')
+    def test_rendered_page_has_no_red_or_green_dots(self):
+        import re
+        rows,source,_=self.load('| A1 | NEXT | one | LOW | 🔴 High | 🟢 Low | Good | 2 | Sml | @status:open @likelihood:rare @basis:reviewed |',RATED)
+        args=self.args('--columns','id,finding,likelihood,risk_fix,risk_no_fix','--marker-style','shapes')
+        h.prepare_presentation(rows);out=h.render(h.select(rows,args),[source],[],args,0)
+        # Visible cells only: the expandable source details keep the ledger's raw cells by design.
+        shown=''.join(re.sub(r'<details>.*?</details>','',c,flags=re.S) for c in re.findall(r'<td[^>]*>(.*?)</td>',out,re.S))
+        self.assertIn('Rare (reviewed)',shown);self.assertIn('mark-high',shown)
+        for dot in ('🔴','🟢','🟡'):self.assertNotIn(dot,shown)
+    def test_registry_default_and_validation(self):
+        readme=lambda v:(self.path.parent/'README.md').write_text('<!-- unforget-registry:begin -->\n**Global**\n| key | value |\n|---|---|\n'
+                                                                 f'| report_marker_style | {v} |\n**Ledgers**\n<!-- unforget-registry:end -->')
+        readme('shapes');self.assertEqual(h.project_settings(self.path.parent)['marker_style'],'shapes')
+        readme('stars')
+        with self.assertRaises(ValueError):h.project_settings(self.path.parent)
+
 if __name__=='__main__':unittest.main()

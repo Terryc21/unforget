@@ -133,6 +133,42 @@ flag for several levels. Rows whose value has no recognizable level (for example
 `--effort unrated` to see them, so an empty "trivial only" list is never mistaken for a
 clean ledger. Blast radius is free text, so it has no filter. `roi` is also a sort key.
 
+### Blast radius and risk columns
+
+`--columns` accepts `blast`, `risk_fix` and `risk_no_fix`, read by header name from the
+ledger's `Blast Radius`, `Risk: Fix` and `Risk: No Fix` cells (any preset that has them).
+Each cell shows its level and keeps the rest of the cell as a short note (full text on
+hover):
+
+- **Risk cells** read the level word that opens the cell: Critical, High, Medium, Low,
+  Cosmetic or None. A range such as "Medium-High" reads as its first word. A word later in
+  the cell is not a level ("Flat, low-affordance UI" names none). The ledger's colored dot is
+  dropped where a word exists, because dots vary for the same word. A cell with a dot and no
+  word takes its level from the dot, and its note begins "level read from the ledger's color
+  dot".
+- **Blast radius** shows the size the cell opens with ("2-5" reads "2-5 files") and sorts by
+  the largest number in it; a cell with no number sorts after those with one.
+
+Empty or dash cells read **Not recorded** and sort last. All three are also `--sort` keys.
+
+```sh
+python3 scripts/html_report.py --file /project/Documentation/Ledgers/UNFORGET.md \
+  --columns id,finding,status,urgency,blast,risk_fix,risk_no_fix,effort \
+  --sort risk_no_fix,urgency --output /workspace/outputs/risk-view.html
+```
+
+### Marker style
+
+`--marker-style shapes` replaces the red, yellow and green band dots in the Likelihood,
+1-Star Risk and risk columns with shapes: ▲ upper band (▲▲ for Critical risk), ◆ middle,
+▽ lower, ○ none. The shapes are colored red, blue and gray, never green, so a reader who
+cannot tell red from green still sees the band. The word stays beside every marker, and the
+report's notes give the legend. The default, `emoji`, keeps the dots; risk columns then show
+the word alone. A project that always wants shapes sets `report_marker_style: shapes` in its
+registry block; the flag overrides it for one report. With several input ledgers, shapes
+win if any input's registry asks for them. The raw ledger cells under each row's details
+are source data and keep their dots.
+
 ### Project vocabulary
 
 A ledger whose rows use other words (T-shirt sizes, story points, "High"/"Low" ROI, usually
@@ -197,6 +233,37 @@ next actions and user-impact estimates. Keys are `filename.md::ID`:
 
 Allowed impact values: severe, high, moderate, low, indirect, unrated. An estimate
 requires `ux_basis`. Annotations cannot alter status, target or blocker membership.
+
+#### Checked claims (computed reconciliation)
+
+An annotation can carry claims that the report checks every time it is built, so a note
+that has gone stale flags itself instead of waiting for someone to notice:
+
+```json
+{
+  "UNFORGET.md::A230": {
+    "next": "Land after review.",
+    "claimed_status": "in-progress",
+    "evidence_path": ["notes/READY-A230.md"],
+    "as_of": "2026-12-03"
+  }
+}
+```
+
+- `claimed_status`: the status the annotation was written against (`open`, `in-progress`,
+  `blocked`, `done-unverified`, `done-verified`, `withdrawn`, `legacy-complete`, `unknown`).
+  It must equal the ledger's current status.
+- `evidence_path`: a file or list of files the annotation relies on. Each must exist. A
+  relative path is read from the annotations file's folder.
+- `as_of`: the ISO date the annotation was last checked. It must be no more than
+  `--stale-after DAYS` old (default 3).
+
+Each failed claim adds a reason to the row's reconciliation, after any hand-written
+`reconciliation` text, such as "annotation says in-progress; ledger says
+@status:done-verified". The row then counts under **Need reconciliation**, shows in the
+**Needs reconciliation** filter, and cannot read as ready. Status, target and blocker
+membership never change. The report's notes give the totals ("N claim(s) checked; M row(s)
+need reconciliation"), and the JSON printed on stdout carries them as `annotation_checks`.
 Do not carry IDs, release assumptions, source paths or ratings from one project's
 ledger (or from the example above) into another project's report. The bundled asset is the reusable visual model; a user's
 provided HTML can guide style without supplying current ledger facts.
@@ -217,7 +284,8 @@ key, preserving the source spelling and stable ties.
 
 The default columns are **ID · Item · Release target · Status · User impact · Who acts next · Next action**.
 `--columns` can also show rank, ledger, release gate, urgency, effort, verification,
-last_checked, reconciliation, readiness, likelihood and onestar. Both `likelihood` and `onestar`
+last_checked, reconciliation, readiness, likelihood, onestar, blast, risk_fix and risk_no_fix
+(see "Blast radius and risk columns" and "Marker style" above). Both `likelihood` and `onestar`
 show the band glyph and the word only, such as "🟢 Rare (reviewed)" or "🟡 Watch (mid)", so
 color is never the only cue. `likelihood` shows the `@likelihood:` rating with its `@basis:`.
 `onestar` shows the band line of the ledger's own `1-Star Risk` cell, leaving out its strip.
@@ -233,8 +301,9 @@ unfinished items, verification owed, and reconciliation flags in the report.
 Browser filtering never changes those counts. Action filters are **Needs me**,
 **Ready to work on**, **Awaiting verification**, and **Needs reconciliation**.
 Needs me includes suggested user assignments, visibly marked Suggested.
-A reconciliation annotation signals conflicting or outdated evidence; it never
-changes canonical status, target, or blocker membership. Zero matches is not a
+A reconciliation annotation signals conflicting or outdated evidence, written by hand
+or computed from the annotation's checked claims; it never changes canonical status,
+target, or blocker membership. Zero matches is not a
 project-wide all-clear. Mobile reports display rows as readable cards.
 
 ### Project-aware identity
