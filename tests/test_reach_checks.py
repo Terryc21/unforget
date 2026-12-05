@@ -169,10 +169,14 @@ class Refusals(unittest.TestCase):
                     "find -L app -name x", "find app -follow -name x", "ls -L app", "ls -lL app",
                     "ls --dereference app",
                     # getopt_long takes any unambiguous prefix of a long option
-                    "grep --dereference x app", "grep --deref x app", "ls --deref app"):
+                    "grep --dereference x app", "grep --deref x app", "ls --deref app",
+                    # BSD grep (macOS): -S follows all links, -O those named on the command line
+                    "grep -rS x app", "grep -rO x app",
+                    # BSD find clusters its leading options
+                    "find -xL app -name x", "find -sL app"):
             self.refused(cmd, "follows symlinks")
         # same letters, other meanings: grep -L lists files without a match, rg -l lists files
-        for cmd in ("grep -rL x app", "rg -l x app", "test -L app/a.txt"):
+        for cmd in ("grep -rL x app", "rg -l x app", "test -L app/a.txt", "find -x app -name x"):
             reach_check.validate(cmd, self.tmp)
 
     def test_paths_outside_the_project(self):

@@ -20,7 +20,7 @@ shell. It runs only if:
     against a fixed PATH;
   - it uses none of the options that make those programs run or write
     (find -exec/-delete/..., rg --pre/--search-zip/...), or that follow symlinks
-    while recursing (grep -R, rg -L, find -L, ls -L), anywhere in the command;
+    while recursing (grep -R/-S/-O, rg -L, find -L, ls -L), anywhere in the command;
   - no argument names an existing path outside the project root;
   - its expectation can change: `test`, or grep/rg with -q, prints nothing either
     way, so it needs `expect: exit N` (check_expectation);
@@ -61,13 +61,17 @@ FIND_FORBIDDEN = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-rm",
                   "-fprint", "-fprint0", "-fprintf", "-fls"}
 RG_FORBIDDEN_LONG = ("--pre", "--pre-glob", "--hostname-bin", "--search-zip")
 # Options that follow symlinks while recursing, which would carry a check outside the
-# project through a link inside it: (short letter, long names) per program. find's are
-# whole words. Without them, recursion does not follow links, and every path named on
-# the command line is already checked.
-FOLLOW_OPTIONS = {"grep": ("R", ("--dereference-recursive",)),
+# project through a link inside it: (short letters, long names) per program. grep
+# covers both implementations: GNU -R follows links; BSD grep (macOS) follows them with
+# -S, or -O for links named on the command line. Without these, recursion does not
+# follow links, and every path named on the command line is already checked.
+FOLLOW_OPTIONS = {"grep": ("RSO", ("--dereference-recursive",)),
                   "rg": ("L", ("--follow",)),
                   "ls": ("L", ("--dereference",))}
-FIND_FOLLOW = {"-L", "-follow"}
+# find takes -L alone or, on BSD (getopt), in a cluster of its leading options
+# (-xL, -sL); -follow is a whole-word primary.
+FIND_FOLLOW = {"-follow"}
+FIND_LEADING_CLUSTER = re.compile(r"^-[EHLPXdfsx]+$")
 
 # Generous on purpose: a timeout is an error that blocks promote, and a first grep over
 # an 807-file tree on a cold external drive took over 5 s (measured 12/04/2026).
@@ -351,15 +355,16 @@ def _check_program_options(prog: str, args: list[str]) -> None:
         for a in args:
             if a in FIND_FORBIDDEN:
                 raise Refused(f"find {a} runs or writes; reach checks are read-only")
-            if a in FIND_FOLLOW:
+            if a in FIND_FOLLOW or (FIND_LEADING_CLUSTER.match(a) and "L" in a):
                 raise Refused(f"find {a} follows symlinks, which can lead outside the project")
         return
     if prog in FOLLOW_OPTIONS:
         letter, longs = FOLLOW_OPTIONS[prog]
         for a in args:
             long_hit = any(_is_long(prog, a, name) for name in longs)
-            if long_hit or (_short_cluster(a) and letter in a[1:]):
-                raise Refused(f"{prog} {a.split('=', 1)[0] if long_hit else '-' + letter} follows symlinks, "
+            short_hit = next((ch for ch in letter if _short_cluster(a) and ch in a[1:]), None)
+            if long_hit or short_hit:
+                raise Refused(f"{prog} {a.split('=', 1)[0] if long_hit else '-' + short_hit} follows symlinks, "
                               "which can lead outside the project")
     if prog == "rg":
         for a in args:

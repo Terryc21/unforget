@@ -44,7 +44,8 @@
 - A reach check's command no longer counts as a file citation for the `stale-recipe` warning.
 - Hardening after review: every argument is checked for forbidden options, a `--` included
   (`rg -e -- --pre=cat` takes `--` as the pattern and still reads `--pre`), and options that
-  follow symlinks while recursing (`grep -R`, `rg -L`, `find -L`, `ls -L`) are refused.
+  follow symlinks while recursing (`grep -R`, BSD `grep -S`/`-O`, `rg -L`, `find -L` alone or
+  clustered, `ls -L`) are refused, with grep and ls long options also refused by abbreviation.
 
 ### v2.15.1: a Likelihood column, dot-and-word 1-Star Risk, and the GitHub survey in worktrees (2026-11-21) · patch
 
