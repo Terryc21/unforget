@@ -6,6 +6,8 @@ Optional annotations add editorial UX/next-action notes without changing source 
 """
 from __future__ import annotations
 import argparse
+import copy
+import shlex
 import datetime as dt
 import hashlib
 import html
@@ -24,10 +26,24 @@ URGENCY = {'critical': 0, 'high': 1, 'medium': 2, 'low': 3, 'unrated': 4}
 IMPACT = {'severe': 0, 'high': 1, 'moderate': 2, 'low': 3, 'indirect': 4, 'unrated': 5}
 TARGET = {'THIS': 0, 'NEXT': 1, 'LATER': 2, 'SOMEDAY': 3, 'Unassigned': 4}
 DEFAULT_COLUMNS = ['id', 'finding', 'target', 'status', 'ux', 'owner', 'next']
-COLUMNS = ['rank', 'id', 'ledger', 'blocker', 'target', 'finding', 'urgency', 'ux', 'status', 'effort', 'roi', 'owner', 'next', 'verification', 'last_checked', 'reconciliation', 'readiness', 'likelihood', 'onestar', 'blast', 'risk_fix', 'risk_no_fix']
+COLUMNS = ['rank', 'id', 'ledger', 'blocker', 'target', 'finding', 'urgency', 'ux', 'status', 'effort', 'roi', 'owner', 'next', 'verification', 'last_checked', 'reconciliation', 'readiness', 'likelihood', 'onestar', 'blast', 'risk_fix', 'risk_no_fix', 'tag']
 OWNER_KINDS = {'user', 'assistant', 'person', 'team', 'unassigned'}
 OWNER_SOURCES = {'recorded', 'explicit', 'suggested'}
-SORTS = ['blocker', 'urgency', 'ux', 'target', 'effort', 'roi', 'id', 'ledger', 'status', 'blast', 'risk_fix', 'risk_no_fix']
+SORTS = ['blocker', 'urgency', 'ux', 'target', 'effort', 'roi', 'id', 'ledger', 'status', 'blast', 'risk_fix', 'risk_no_fix', 'readiness', 'likelihood', 'tag']
+# --sort recommended: the order in which to take work on. Stated keys, not a hidden score:
+# release blockers, the nearest target, rows that can start before rows that wait, how
+# urgent and how costly to leave, how likely, then the smaller fix first.
+RECOMMENDED = ['blocker', 'target', 'readiness', 'urgency', 'risk_no_fix', 'likelihood', 'effort']
+# With --tag, a plan's own order (its phases) ranks first: a plan says what comes first
+# better than a computed rule does. Untagged rows follow the tagged ones.
+SORT_WORDS = dict(blocker='release blockers first', target='target (THIS first)', readiness='ready before waiting',
+                  urgency='urgency', ux='user impact', effort='smaller fix effort', roi='value (ROI)', id='ID',
+                  ledger='ledger', status='status', blast='smaller blast radius', risk_fix='risk of the fix',
+                  risk_no_fix='risk of not fixing', likelihood='likelihood', tag='plan order (tag)')
+READINESS = {'ready': 0, 'unknown': 1, 'waiting': 2}
+DEFAULT_NEXT = 10
+# Effort weights for the progress bar (the same weights the Table View Skill revisions used).
+EFFORT_WEIGHT = {'trivial': 0.5, 'small': 1, 'medium': 3, 'large': 8, 'unrated': 1}
 MARKER_STYLES = ('emoji', 'shapes')
 DEFAULT_STALE_AFTER = 3  # days before an annotation's as_of reads as stale
 EFFORT = {'trivial': 0, 'small': 1, 'medium': 2, 'large': 3, 'unrated': 4}
@@ -48,7 +64,40 @@ E = html.escape
 # opposite ways (seldom‹›often vs risk‹›clear), widened the default table until it
 # scrolled sideways, and drew empty bars on unrated rows. LIKELIHOOD_POS is the
 # rank, most likely first, used for sorting.
-LIKELIHOOD_POS = {'certain': 0, 'probable': 2, 'likely': 4, 'unlikely': 6, 'rare': 8, 'improbable': 10}
+LIKELIHOOD_POS = {'certain': 0, 'probable': 2, 'likely': 4, 'unlikely': 6, 'rare': 8, 'improbable': 10, 'uncertain': 12, 'n/a': 14}
+
+# A row with no @likelihood: token often rates itself in prose ("Likelihood: Rare, mine,
+# reasoned"). The report reads that sentence as a fallback and labels it "from the row's
+# text"; the token always wins, and the canonical likelihood field stays token-only (it
+# drives set-aside). Rules, from the revisions that first read these sentences: look in
+# the sentence after each "Likelihood"; a level inside parentheses qualifies the rating
+# and is not a route. Several levels are all shown, in the order written, and the row
+# sorts by the first: rows write today's rating first ("Improbable today; Likely once a
+# caller is wired", "uncertain (one rater); Improbable (another)"), so picking the most
+# likely one would rank a row by a future state or drop an "uncertain".
+LIK_ANCHOR = re.compile(r'likelihood', re.I)
+LIK_WORD = re.compile(r'\b(certain|probable|likely|unlikely|rare|improbable|uncertain|n/a|not applicable)\b', re.I)
+TOKEN_TEXT = re.compile(r'`?@[a-z]+:[a-z/-]+`?')
+
+
+def likelihood_from_text(line):
+    """The levels named after 'Likelihood', in the order written, each once; [] for none."""
+    found, line = [], TOKEN_TEXT.sub('', line)
+    for anchor in LIK_ANCHOR.finditer(line):
+        window = line[anchor.end():anchor.end() + 320]
+        stop = re.search(r'\.\s+[A-Z*`]|\|', window)
+        window = re.sub(r'\([^()]*\)', '', window[:stop.start()] if stop else window)
+        found += [{'not applicable': 'n/a'}.get(w.lower(), w.lower()) for w in LIK_WORD.findall(window)]
+    return list(dict.fromkeys(found))
+
+
+def likelihood_of(row):
+    """(level, 'token' | 'text' | '') for display and sorting."""
+    if row.get('likelihood'):
+        return row['likelihood'], 'token'
+    if row.get('likelihood_text'):
+        return row['likelihood_text'], 'text'
+    return '', ''
 LIKELIHOOD_BAND = parse_status.LIKELIHOOD_BAND
 ONESTAR_ORDER = (('🔴', 0), ('🟡', 1), ('🟢', 2), ('⚪', 3))
 
@@ -112,7 +161,8 @@ NOT_RECORDED_SORT = 9999
 def cell_text(cell):
     """A ledger cell as plain words: no emoji, <br> or Markdown emphasis."""
     text = re.sub(r'<br\s*/?>', ' ', cell or '', flags=re.I)
-    text = plain(GLYPH.sub('', text))
+    # Strip emphasis and ~~strikethrough~~ markers, but keep a lone ~: "~13 files" is approximate.
+    text = re.sub(r'~~|[*`]', '', GLYPH.sub('', text)).strip()
     return '' if not text.strip('—–- ') else ' '.join(text.split())
 
 
@@ -155,6 +205,23 @@ def blast_reading(cell):
     return head, rest, (max(numbers) if numbers else 999)
 
 
+# Status, urgency and the risk columns always carry the report's own markers: shape +
+# color + word, colors red, blue, amber and gray, never green. (--marker-style only
+# decides how the ledger's own red/yellow/green dots are shown.)
+STATUS_ICON = {'open': '○', 'in-progress': '◐', 'blocked': '⊘', 'done-unverified': '◑',
+               'done-verified': '✓', 'legacy-complete': '✓', 'withdrawn': '✕', 'unknown': '?'}
+
+
+def status_html(status, label):
+    return f'<span class="st st-{E(status)}"><span aria-hidden="true">{STATUS_ICON.get(status, "?")}</span> {E(label)}</span>'
+
+
+def urgency_html(urgency):
+    if urgency not in RISK_SHAPE:
+        return 'Unrated'
+    return f'<span class="level">{mark(*RISK_SHAPE[urgency])} {E(urgency.title())}</span>'
+
+
 def short_note(note, limit=90):
     """A cell note cut to one or two lines, the full text kept in the hover title."""
     if not note:
@@ -171,7 +238,7 @@ def rating_html(col, cell, style):
     else:
         head, note, _ = risk_reading(cell)
         word, kind = E(head.title()), 'level'
-        if head and style == 'shapes':
+        if head:
             word = mark(*RISK_SHAPE[head]) + ' ' + word
     if not head and not note:
         return 'Not recorded'
@@ -327,6 +394,7 @@ def read_ledger(path):
         elif status == 'unknown':
             warnings.append(f'{path.name}:{n}: {ident} has ambiguous status; retained as unknown.')
         finding = data.get('finding', data.get('check', ''))
+        text_levels = likelihood_from_text(line)
         target_text = data.get('target', '')
         if not target_text:
             compact = re.match(r'^\**\s*[🔴🔵🟡⚪🚢🌫️ ]*\b(THIS|NEXT|LATER|SOMEDAY)\b\s*·', finding)
@@ -340,6 +408,7 @@ def read_ledger(path):
                          finding=finding, status=status, target=target, urgency=urgency,
                          blocker=evaluated['blocks_release'], completed=evaluated['completed'],
                          set_aside=evaluated['set_aside'], likelihood=evaluated['likelihood'] or '', basis=evaluated.get('basis') or '',
+                         likelihood_text=(text_levels or [''])[0], likelihood_readings=text_levels,
                          onestar=data.get('1-star risk', ''),
                          blast=data.get('blast radius', ''), risk_fix=data.get('risk: fix', ''),
                          risk_no_fix=data.get('risk: no fix', ''),
@@ -496,7 +565,10 @@ def sort_key(row, fields):
                 effort=EFFORT[effort_of(row)], roi=ROI[roi_of(row)],
                 id=row['id'], ledger=row['ledger'], status=row['status'],
                 blast=blast_reading(row.get('blast'))[2], risk_fix=risk_reading(row.get('risk_fix'))[2],
-                risk_no_fix=risk_reading(row.get('risk_no_fix'))[2])
+                risk_no_fix=risk_reading(row.get('risk_no_fix'))[2],
+                readiness=READINESS.get(row.get('readiness'), 1),
+                likelihood=LIKELIHOOD_POS.get(likelihood_of(row)[0], 99),
+                tag=row.get('tag_rank', 9999))
     return tuple(keys[k] for k in fields)+(row['ledger'],row['line'])
 
 
@@ -563,6 +635,128 @@ def selection_notes(args):
     return notes
 
 
+def natural(text):
+    """Sort key that puts P2 before P10."""
+    return [int(t) if t.isdigit() else t.casefold() for t in re.split(r'(\d+)', text)]
+
+
+def apply_tags(rows, pattern, order):
+    """Set each row's tag (the pattern's first group, searched in the row's cells and
+    detail block) and its rank: its place in order when given, else natural order.
+    Returns the tags in rank order. Untagged rows rank last; a tag missing from order
+    ranks after the listed ones."""
+    for r in rows:
+        text = ' '.join([r['finding'], *r['original'].values(), r.get('detail', '')])
+        match = pattern.search(text)
+        r['tag'] = match[1] if match and match[1] else ''
+    found = sorted({r['tag'] for r in rows if r['tag']}, key=natural)
+    ranked = [t for t in order if t in found] + [t for t in found if t not in order]
+    for r in rows:
+        r['tag_rank'] = ranked.index(r['tag']) if r['tag'] else 9999
+    return ranked
+
+
+def other_ledgers(paths):
+    """Ledgers beside the inputs that this report did not read. Read-only.
+
+    For each input's folder: every ledger its registry lists, plus any *UNFORGET.md file
+    in the folder that the registry does not list. Each is read with the same reader, for
+    its unfinished and release-blocker counts, so a one-ledger report never reads as the
+    whole project. Returns a list of dicts (path, name, role, registered, unfinished,
+    blockers, problem)."""
+    import registry
+    included = {Path(p).resolve() for p in paths}
+    found, seen = [], set()
+    for folder in dict.fromkeys(Path(p).resolve().parent for p in paths):
+        reg = registry.read_registry(folder)
+        listed = {}
+        for entry in reg.get('ledgers') or []:
+            if entry.get('path'):
+                listed[(folder / entry['path']).resolve()] = entry
+        candidates = list(listed) + sorted(f.resolve() for f in folder.glob('*UNFORGET.md') if f.resolve() not in listed)
+        for path in candidates:
+            if path in included or path in seen:
+                continue
+            seen.add(path)
+            entry = listed.get(path, {})
+            item = dict(path=str(path), name=path.name, role=entry.get('role') or '', registered=path in listed,
+                        unfinished=None, blockers=None, problem='')
+            if not path.exists():
+                item['problem'] = 'listed in the registry, but the file is missing'
+            else:
+                try:
+                    rows, _, _ = read_ledger(path)
+                    item.update(unfinished=sum(not r['completed'] for r in rows), blockers=sum(r['blocker'] for r in rows))
+                except (ValueError, OSError) as exc:
+                    item['problem'] = f'could not be read: {exc}'
+            found.append(item)
+    return found
+
+
+def others_html(others):
+    """The "Other ledgers in this project" note: what this report did not read, and how to add it."""
+    if not others:
+        return ''
+    unlisted = sum(not o['registered'] for o in others)
+    head = (f'{len(others)} more ledger' + ('' if len(others) == 1 else 's') + ' beside the ones read'
+            + (f', {unlisted} not in the registry' if unlisted else ''))
+    items = []
+    for o in others:
+        if o['problem']:
+            counts = E(o['problem'])
+        else:
+            counts = f"{o['unfinished']} unfinished, {o['blockers']} release blocker" + ('' if o['blockers'] == 1 else 's')
+        where = E(o['role']) + ' · ' if o['role'] else ''
+        flag = '' if o['registered'] else ' <span class="badge">Not in the registry</span>'
+        items.append(f'<li><b>{E(o["name"])}</b>{flag} · {where}{counts}<br><code>--file {E(shlex.quote(o["path"]))}</code></li>')
+    return (f'<details class="others"><summary><b>Other ledgers in this project:</b> {E(head)}. '
+            f'Their rows are not in this report or its counts.</summary><ul>{"".join(items)}</ul>'
+            f'<p>Add one with another <code>--file</code>. Not in the registry means the project\'s ledger README does not list it.</p></details>')
+
+
+def order_sentence(keys):
+    """The report's ranking in words, shown on the page so the order is never a hidden score."""
+    return 'Order: ' + ', then '.join(SORT_WORDS.get(k, k) for k in keys) + '; ties keep ledger order.'
+
+
+def progress_html(rows, label, compact=False):
+    """A progress bar over rows (the report's scope, completed rows included), weighted by fix effort.
+
+    Done counts in full, done-unverified (proof owed) counts half, withdrawn rows are left
+    out of both sides. Returns '' when there is nothing to measure."""
+    counted = [r for r in rows if r['status'] != 'withdrawn']
+    if not counted:
+        return ''
+    weight = lambda r: EFFORT_WEIGHT[effort_of(r)]
+    total = sum(weight(r) for r in counted)
+    done = sum(weight(r) for r in counted if r['completed'])
+    owed = sum(weight(r) for r in counted if r['status'] == 'done-unverified')
+    pct = lambda w: 100 * w / total
+    n_done = sum(r['completed'] for r in counted)
+    n_owed = sum(r['status'] == 'done-unverified' for r in counted)
+    n_left = len(counted) - n_done - n_owed
+    overall = round(pct(done + owed / 2))
+    text = (f'{overall}% · {n_done} done, {n_owed} proof owed (counted half), {n_left} to do, '
+            f'of {len(counted)} row' + ('' if len(counted) == 1 else 's'))
+    if compact:
+        # One line per card: the parts that are not zero ("2% · 3 proof owed · 37 to do").
+        parts = [f'{n} {word}' for n, word in ((n_done, 'done'), (n_owed, 'proof owed'), (n_left, 'to do')) if n]
+        text = ' · '.join([f'{overall}%'] + parts)
+        return (f'<div class="pstep"><p><b>{E(label)}</b> <span>{E(text)}</span></p>'
+                f'<div class="pbar" role="img" aria-label="{E(label + ": " + text, quote=True)}">'
+                f'<span class="p-done" style="width:{pct(done):.1f}%"></span>'
+                f'<span class="p-owed" style="width:{pct(owed) / 2:.1f}%"></span></div></div>')
+    return (f'<section class="progress" aria-label="Progress"><p><b>Progress: {E(label)}</b> '
+            f'<span>{E(text)}</span></p>'
+            f'<div class="pbar" role="img" aria-label="{E(text, quote=True)}">'
+            f'<span class="p-done" style="width:{pct(done):.1f}%"></span>'
+            # Drawn at half width, as it is counted, so the filled length equals the percentage.
+            f'<span class="p-owed" style="width:{pct(owed) / 2:.1f}%"></span></div>'
+            f'<p class="pkey"><span><i class="p-done"></i> ✓ Done</span><span><i class="p-owed"></i> ◑ Proof owed (half)</span>'
+            f'<span><i class="p-left"></i> ○ To do</span> <small>Weighted by fix effort (trivial 0.5, small 1, '
+            f'medium 3, large 8, unrated 1), not hours. Withdrawn rows are not counted.</small></p></section>')
+
+
 def parser():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--file',action='append',required=True,type=Path,help='Canonical input ledger; repeat for multiple ledgers.')
@@ -582,7 +776,12 @@ def parser():
     p.add_argument('--limit',type=int,help='Show at most N rows after sorting; release blockers beyond the cut are still shown and counted.')
     p.add_argument('--id',action='append',help='Include an ID or filename.md::ID; repeat for a reviewed custom subset.')
     p.add_argument('--exclude-id',action='append',help='Exclude a reviewed duplicate/pointer ID or filename.md::ID.')
-    p.add_argument('--sort',default='blocker,urgency,ux',help='Ordered comma-separated keys: '+','.join(SORTS))
+    p.add_argument('--sort',default='blocker,urgency,ux',help='Ordered comma-separated keys: '+','.join(SORTS)+'; or recommended (= '+','.join(RECOMMENDED)+').')
+    p.add_argument('--next',type=int,default=DEFAULT_NEXT,metavar='N',help=f'The "Next N to start" filter marks the first N startable rows in report order (default {DEFAULT_NEXT}).')
+    p.add_argument('--tag',metavar='REGEX',help='Read a plan tag from each row: the first capture group of REGEX, e.g. "closes at (P[0-9])". Adds the tag column and sort key; --sort recommended then ranks by it first.')
+    p.add_argument('--tag-order',metavar='T1,T2',help='The order of tags, e.g. P0,P1,P2; unlisted tags follow in natural order.')
+    p.add_argument('--tag-label',default='Plan step',help='Heading for the tag column (default Plan step).')
+    p.add_argument('--progress',action='store_true',help='Show a progress bar over the report scope, completed rows included, weighted by fix effort.')
     p.add_argument('--columns',default=','.join(DEFAULT_COLUMNS),help='Visible columns: '+','.join(COLUMNS))
     p.add_argument('--annotations',type=Path)
     p.add_argument('--stale-after',type=int,default=DEFAULT_STALE_AFTER,metavar='DAYS',help=f'An annotation whose as_of is more than DAYS old needs reconciliation (default {DEFAULT_STALE_AFTER}).')
@@ -602,8 +801,9 @@ def render(rows, sources, warnings, args, total_blockers):
     labels={'id':'ID','finding':'Item','ux':'User impact','blocker':'Release gate','effort':'Fix effort',
             'roi':'Value (ROI)', 'target':'Release target','owner':'Who acts next','next':'Next action','last_checked':'Last checked',
             'verification':'Verification needed','reconciliation':'Needs reconciliation','likelihood':'Likelihood','onestar':'1-Star Risk',
-            'blast':'Blast radius','risk_fix':'Risk: Fix','risk_no_fix':'Risk: No Fix'}
+            'blast':'Blast radius','risk_fix':'Risk: Fix','risk_no_fix':'Risk: No Fix','tag':getattr(args,'tag_label',None) or 'Plan step'}
     style=getattr(args,'marker_style',None) or 'emoji'
+    next_n=next_left=getattr(args,'next',None) or DEFAULT_NEXT
     statuses={'done-unverified':'Awaiting verification','done-verified':'Verified complete','in-progress':'In progress',
               'legacy-complete':'Completed (legacy claim)','open':'Open','blocked':'Blocked','withdrawn':'Withdrawn','unknown':'Needs review'}
     heads=''.join(f'<th scope="col"><button data-col="{n}">{E(labels.get(k,k.title()))} ↕</button></th>' for n,k in enumerate(args.columns))
@@ -639,23 +839,40 @@ def render(rows, sources, warnings, args, total_blockers):
                 if r['owner_source']:
                     text={'suggested':'Suggested','recorded':'Recorded assignment','explicit':'Explicitly assigned'}[r['owner_source']]
                     value+=f'<small class="assignment {E(r["owner_source"])}">{text}</small>'
-            elif col=='status':value=E(statuses[r['status']])
-            elif col=='likelihood':value=likelihood_label(r['likelihood'],r.get('basis'),style)
+            elif col=='status':value=status_html(r['status'],statuses[r['status']])
+            elif col=='urgency':value=urgency_html(r['urgency'])
+            elif col=='tag':value=E(r.get('tag') or 'Untagged')
+            elif col=='likelihood':
+                level_,source=likelihood_of(r)
+                value=likelihood_label(level_,r.get('basis') if source=='token' else None,style)
+                readings=r.get('likelihood_readings') or []
+                if source=='text':
+                    # Every level the text names, in the order written; the row sorts by the first.
+                    # Only the first carries its band marker: two dots side by side could put
+                    # red beside green, and the first is the one the row is sorted by.
+                    value=' · '.join([likelihood_label(readings[0],None,style)]+[E(lv.title()) for lv in readings[1:]])
+                    value+='<small>from the row’s text'+('; sorted by the first' if len(readings)>1 else '')+'</small>'
+                elif readings and readings!=[r['likelihood']]:
+                    value+='<small>row text says '+E(' · '.join(lv.title() for lv in readings))+'</small>'
             elif col=='onestar':value=onestar_label(r.get('onestar'),style)
             elif col in ('blast','risk_fix','risk_no_fix'):value=rating_html(col,r.get(col),style)
             else:value=E(value or 'Not recorded')
             sortvalue=sort_key(r,[col])[0] if col in SORTS else r.get(col,'')
-            if col=='likelihood':sortvalue=f"{LIKELIHOOD_POS.get(r['likelihood'],99):02d}"
+            if col=='likelihood':sortvalue=f"{sortvalue:02d}"
             if col=='onestar':sortvalue=next((str(n) for g,n in ONESTAR_ORDER if g in r.get('onestar','')),'9')
             if isinstance(sortvalue,bool):sortvalue=int(sortvalue)
             vals.append(f'<td data-label="{E(labels.get(col,col.title()),quote=True)}" data-value="{E(str(sortvalue),quote=True)}">{value}</td>')
         search=' '.join(' '.join(str(v) for v in public(r).values()).casefold().split())
         # Each quick filter is independent of presentation wording and never changes the source gate.
+        # "Next N": the first N rows, in this report's order, that can be started now.
+        startable=not r['completed'] and r['status']!='blocked' and r['readiness']!='waiting'
+        is_next=startable and next_left>0
+        if is_next: next_left-=1
         flags={'mine':r['owner_kind']=='user','ready':r['readiness']=='ready',
-               'verification':r['verification_owed'],'reconciliation':bool(r['reconciliation'])}
+               'verification':r['verification_owed'],'reconciliation':bool(r['reconciliation']),'next':is_next}
         attrs=' '.join(f'data-{k}="{str(v).lower()}"' for k,v in flags.items())
         body.append(f'<tr data-source-order="{source_order[(r["ledger"], r["line"])]}" data-rank="{r["rank"]}" data-blocker="{str(r["blocker"]).lower()}" data-status="{E(r["status"])}" data-ledger="{E(r["ledger"])}" data-search="{E(search,quote=True)}" {attrs}>'+''.join(vals)+'</tr>')
-    criteria={k:getattr(args,k) for k in ['view','id','exclude_id','status','target','urgency','ledger','section','query','effort','roi','limit','blockers_only','include_set_aside','sort','columns','marker_style'] if getattr(args,k,None)}
+    criteria={k:getattr(args,k) for k in ['view','id','exclude_id','status','target','urgency','ledger','section','query','effort','roi','limit','blockers_only','include_set_aside','sort','columns','marker_style','tag','tag_order'] if getattr(args,k,None)}
     options=lambda key: '<option value="">All</option>'+''.join(f'<option value="{E(v,quote=True)}">{E(statuses.get(v,v) if key=="status" else v)}</option>' for v in sorted({str(r[key]) for r in rows}))
     now=dt.datetime.now().astimezone()
     if getattr(args,'timezone',None):
@@ -670,7 +887,12 @@ def render(rows, sources, warnings, args, total_blockers):
           'NOTES':''.join('<li>'+E(x)+'</li>' for x in args.note+warnings),
           'SELECTION':''.join('<p class="notice"><b>'+E(x)+'</b></p>' for x in (selection_notes(args) if getattr(args,'select_info',None) else [])),
           'SOURCES':''.join(f'<li>{E(s["path"])} · {s["rows"]} source rows · SHA-256 <code>{s["sha256"]}</code></li>' for s in sources),
-          'STATUS_OPTIONS':options('status'),'LEDGER_OPTIONS':options('ledger')}
+          'STATUS_OPTIONS':options('status'),'LEDGER_OPTIONS':options('ledger'),
+          'NEXT_N':str(next_n),'ORDER':E(order_sentence(args.sort)),
+          'RANK_LABEL':'Recommended order' if getattr(args,'recommended',False) else 'Report order',
+          'CAPTION_ORDER':E(('Rows are in recommended order (' if getattr(args,'recommended',False) else 'Rows are in report order (')+order_sentence(args.sort)[len('Order: '):].rstrip('.')+'). '),
+          'PROGRESS':getattr(args,'progress_html','') or '',
+          'OTHERS':others_html(getattr(args,'others',None) or [])}
     return re.sub(r'@@([A-Z_]+)@@',lambda m:data[m[1]],template)
 
 
@@ -678,6 +900,18 @@ def main():
     p=parser();args=p.parse_args()
     try:
         args.sort=args.sort.split(',');args.columns=args.columns.split(',')
+        args.recommended='recommended' in args.sort
+        if args.recommended:
+            plan=(['tag'] if args.tag else [])+RECOMMENDED
+            args.sort=[k for key in args.sort for k in (plan if key=='recommended' else [key])]
+            args.sort=list(dict.fromkeys(args.sort))
+        if args.next<1:raise ValueError('--next must be at least 1.')
+        tag_pattern=None
+        if args.tag:
+            try: tag_pattern=re.compile(args.tag)
+            except re.error as exc: raise ValueError(f'--tag is not a valid regular expression: {exc}')
+            if tag_pattern.groups<1: raise ValueError('--tag needs a capture group: the tag is its first group.')
+        elif 'tag' in args.sort or 'tag' in args.columns: raise ValueError('The tag column and sort key need --tag.')
         if not args.sort or set(args.sort)-set(SORTS):raise ValueError('Unknown sort key.')
         if not args.columns or set(args.columns)-set(COLUMNS) or len(set(args.columns))!=len(args.columns):raise ValueError('Unknown or duplicate column.')
         if 'finding' not in args.columns or 'id' not in args.columns:raise ValueError('Keep id and finding columns so provenance remains reachable.')
@@ -715,11 +949,26 @@ def main():
             args.note.append(f'Annotation checks: {checked} claim(s) checked against the ledger and disk; {flagged} row(s) need reconciliation (as_of limit {args.stale_after} days).'
                              if checked else 'Annotation checks: no annotation carries a checkable claim (claimed_status, evidence_path or as_of).')
         prepare_presentation(rows,settings)
+        tags=apply_tags(rows,tag_pattern,[t.strip() for t in (args.tag_order or '').split(',') if t.strip()]) if tag_pattern else []
+        if args.progress:
+            # The bar measures the report's scope with completed rows put back: the same
+            # filters, any view, no status filter, no limit.
+            scope=copy.copy(args);scope.view='all';scope.status=None;scope.limit=None;scope.include_set_aside=True
+            label=args.query or (', '.join(args.section) if args.section else args.title)
+            scoped=select(rows,scope)
+            args.progress_html=progress_html(scoped,label)
+            if tags:
+                # One bar per plan step, in plan order: how far each step has got.
+                bars=[progress_html([r for r in scoped if r['tag']==t],f'{args.tag_label} {t}',True) for t in tags]
+                untagged=[r for r in scoped if not r['tag']]
+                if untagged: bars.append(progress_html(untagged,'Untagged rows',True))
+                args.progress_html+='<section class="progress psteps" aria-label="Progress by plan step">'+''.join(bars)+'</section>'
+        args.others=other_ledgers(paths)
         selected=select(rows,args)
         report=render(selected,sources,warnings,args,sum(r['blocker'] for r in rows))
         warnings=warnings+selection_notes(args)   # still reported to the caller on stdout
         output.parent.mkdir(parents=True,exist_ok=True);output.write_text(report,encoding='utf-8')
-        print(json.dumps(dict(output=str(output),rows=len(selected),matched=args.select_info['matched'],unclassified=args.select_info['unclassified'],set_aside_hidden=args.select_info['set_aside_hidden'],blockers_in_report=sum(r['blocker'] for r in selected),blockers_in_inputs=sum(r['blocker'] for r in rows),annotation_checks=checks,marker_style=args.marker_style,warnings=warnings)))
+        print(json.dumps(dict(output=str(output),rows=len(selected),matched=args.select_info['matched'],unclassified=args.select_info['unclassified'],set_aside_hidden=args.select_info['set_aside_hidden'],blockers_in_report=sum(r['blocker'] for r in selected),blockers_in_inputs=sum(r['blocker'] for r in rows),annotation_checks=checks,marker_style=args.marker_style,other_ledgers=[{k:o[k] for k in ('path','registered','unfinished','blockers','problem')} for o in args.others],warnings=warnings)))
     except (ValueError,OSError,TypeError,KeyError) as e:p.error(str(e))
 
 if __name__=='__main__':main()

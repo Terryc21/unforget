@@ -339,6 +339,7 @@ class RatingColumnTests(LedgerHelpers, unittest.TestCase):
         self.assertEqual(h.risk_reading('—')[2],h.NOT_RECORDED_SORT)
         self.assertEqual(h.blast_reading('2-5 (sync engine)')[:2],('2-5 files','sync engine'))
         self.assertEqual(h.blast_reading('🟢 1')[0],'1 file')
+        self.assertEqual(h.blast_reading('~13 new files')[0],'~13 new files')       # approximate stays approximate
         self.assertEqual(h.risk_reading('🟡 Medium (zone migration) — re-scope')[1],'(zone migration) — re-scope')
     def test_columns_render_and_sort(self):
         rows,source,_=self.load('| A1 | NEXT | one | LOW | 🟢 Low | 🔴 **High** — data loss | Good | 2-5 | Sml | @status:open |\n'
@@ -347,8 +348,8 @@ class RatingColumnTests(LedgerHelpers, unittest.TestCase):
         h.prepare_presentation(rows);selected=h.select(rows,args)
         self.assertEqual([r['id'] for r in selected],['A1','A2'])
         out=h.render(selected,[source],[],args,0)
-        for text in ('Blast radius','Risk: Fix','Risk: No Fix','2-5 files','data loss','>High<'):
-            self.assertIn(text,out)
+        for text in ('Blast radius','Risk: Fix','Risk: No Fix','2-5 files','data loss','▲</span> High<'):
+            self.assertTrue(text in out,text)
         self.assertEqual([r['id'] for r in h.select(rows,self.args('--sort','blast'))],['A1','A2'])
     def test_missing_columns_read_not_recorded(self):
         rows,source,_=self.load('| A1 | NEXT | one | LOW | @status:open |')
@@ -381,5 +382,131 @@ class MarkerStyleTests(LedgerHelpers, unittest.TestCase):
         readme('shapes');self.assertEqual(h.project_settings(self.path.parent)['marker_style'],'shapes')
         readme('stars')
         with self.assertRaises(ValueError):h.project_settings(self.path.parent)
+
+
+class PhaseTwoTests(LedgerHelpers, unittest.TestCase):
+    """Likelihood read from the row's text, status/urgency markers, recommended order, Next N, progress."""
+    def test_likelihood_from_text_is_a_labelled_fallback(self):
+        self.assertEqual(h.likelihood_from_text('Likelihood: Rare, mine, reasoned; on iPad Likely. Next'),['rare','likely'])
+        self.assertEqual(h.likelihood_from_text('Likelihood: Unlikely (Probable once shipped)'),['unlikely'])
+        self.assertEqual(h.likelihood_from_text('no rating here'),[])
+        # Today's rating is written first; a later, likelier level must not replace it,
+        # and an "uncertain" from one rater must not be dropped for another's level.
+        self.assertEqual(h.likelihood_from_text('Likelihood: Improbable today; becomes Likely once wired.'),['improbable','likely'])
+        self.assertEqual(h.likelihood_from_text('Likelihood: uncertain (one rater); Improbable (another). Next'),['uncertain','improbable'])
+        rows,source,_=self.load('| A1 | NEXT | one. Likelihood: Rare, mine | LOW | @status:open |\n'
+                                '| A2 | NEXT | two. Likelihood: Rare | LOW | @status:open @likelihood:probable |')
+        self.assertEqual(rows[0]['likelihood'],'')            # the canonical field stays token-only
+        self.assertEqual(h.likelihood_of(rows[0]),('rare','text'));self.assertEqual(h.likelihood_of(rows[1]),('probable','token'))
+        args=self.args('--columns','id,finding,likelihood');h.prepare_presentation(rows)
+        out=h.render(h.select(rows,args),[source],[],args,0)
+        self.assertTrue('from the row’s text' in out);self.assertTrue('row text says Rare' in out)
+        rows,source,_=self.load('| A1 | NEXT | one. Likelihood: Improbable today; Likely once wired. | LOW | @status:open |\n'
+                                '| A2 | NEXT | two. Likelihood: Unlikely | LOW | @status:open |')
+        self.assertEqual(h.likelihood_of(rows[0]),('improbable','text'))
+        args=self.args('--columns','id,finding,likelihood','--sort','likelihood');h.prepare_presentation(rows)
+        out=h.render(h.select(rows,args),[source],[],args,0)
+        self.assertIn('Improbable',out);self.assertIn('sorted by the first',out)
+        cell=out[out.index('>A1<'):];cell=cell[cell.index('data-label="Likelihood"'):];cell=cell[:cell.index('</td>')]
+        self.assertIn(' · Likely<small>',cell)  # later readings are words, with no second band dot
+        self.assertLess(out.index('>A2<'),out.index('>A1<'))  # sorted by Improbable, not by Likely
+    def test_status_and_urgency_carry_markers(self):
+        rows,source,_=self.load('| A1 | NEXT | one | CRIT | @status:blocked |')
+        args=self.args('--columns','id,finding,status,urgency');h.prepare_presentation(rows)
+        out=h.render(h.select(rows,args),[source],[],args,0)
+        self.assertTrue('class="st st-blocked"><span aria-hidden="true">⊘</span> Blocked' in out)
+        self.assertTrue('▲▲</span> Critical' in out)
+    def test_recommended_order_and_next(self):
+        import json,subprocess,sys
+        self.path.write_text(RATED+'| A1 | LATER | later | HIGH | Low | High | Good | 1 | Sml | @status:open |\n'
+                             '| A2 | THIS | blocked | HIGH | Low | High | Good | 1 | Sml | @status:blocked |\n'
+                             '| A3 | THIS | big | HIGH | Low | High | Good | 1 | Large | @status:open |\n'
+                             '| A4 | THIS | small | HIGH | Low | High | Good | 1 | Small | @status:open |')
+        out=Path(self.tmp.name)/'r.html'
+        run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),'--sort','recommended','--next','2'],capture_output=True,text=True)
+        self.assertEqual(run.returncode,0,run.stderr[-300:])
+        page=out.read_text();import re
+        order=re.findall(r'data-rank="(\d+)"[^>]*data-next="(true|false)"><td data-label="ID" data-value="(A\d)"',page)
+        self.assertEqual([(i,n) for _,n,i in order],[('A4','true'),('A3','true'),('A2','false'),('A1','false')])
+        self.assertTrue('Recommended order' in page and 'ready before waiting' in page and 'Next 2 to start' in page)
+    def test_empty_quick_filters_say_why(self):
+        rows,source,_=self.load('| A1 | NEXT | one | LOW | @status:open |')
+        args=self.args('--next','3');h.prepare_presentation(rows)
+        out=h.render(h.select(rows,args),[source],[],args,0)
+        self.assertTrue('No row has a recorded readiness check.' in out)
+        self.assertTrue('“Next 3 to start” lists rows that can start now.' in out)
+        self.assertTrue('class=\\"fcount\\"' in out or 'class="fcount"' in out)
+    def test_progress_counts_completed_rows_and_weights_effort(self):
+        import subprocess,sys
+        self.path.write_text(RATED+'| A1 | THIS | done | HIGH | Low | Low | Good | 1 | Large | @status:done-verified @verified:device |\n'
+                             '| A2 | THIS | owed | HIGH | Low | Low | Good | 1 | Small | @status:done-unverified |\n'
+                             '| A3 | THIS | open | HIGH | Low | Low | Good | 1 | Small | @status:open |\n'
+                             '| A4 | THIS | gone | HIGH | Low | Low | Good | 1 | Large | @status:withdrawn |')
+        out=Path(self.tmp.name)/'r.html'
+        run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),'--progress'],capture_output=True,text=True)
+        self.assertEqual(run.returncode,0,run.stderr[-300:])
+        page=out.read_text()
+        # (8 + 1/2) / 10 = 85%; the withdrawn row is not counted; the table still shows only unfinished rows.
+        self.assertTrue('85% · 1 done, 1 proof owed (counted half), 1 to do, of 3 rows' in page)
+        self.assertEqual(page.count('<tr data-source-order'),2)
+        self.assertFalse('class="progress"' in h.render([],[],[],self.args(),0))
+
+
+class TagTests(LedgerHelpers, unittest.TestCase):
+    """Phase 3: a plan-order tag column; the plan's order ranks first in the recommended sort."""
+    LEDGER=RATED+('| A1 | THIS | Wide. Plan: P10 | HIGH | Low | Critical | Good | 1 | Small | @status:open |\n'
+                  '| A2 | THIS | Probe. Plan: P2 | LOW | Low | Low | Good | 1 | Large | @status:done-verified @verified:device |\n'
+                  '| A3 | THIS | Engine. Plan: P2 | LOW | Low | Low | Good | 1 | Large | @status:open |\n'
+                  '| A4 | THIS | Loose end | CRIT | Low | Critical | Good | 1 | Trivial | @status:open |')
+    def build(self,*flags):
+        import json,subprocess,sys
+        self.path.write_text(self.LEDGER);out=Path(self.tmp.name)/'r.html'
+        run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),'--force',*flags],capture_output=True,text=True)
+        return run,(out.read_text() if out.exists() else '')
+    def ids(self,page):
+        import re
+        return re.findall(r'<td data-label="ID" data-value="(A\d)"',page)
+    def test_plan_order_ranks_first_and_natural_order(self):
+        run,page=self.build('--tag',r'Plan: (P\d+)','--sort','recommended','--columns','id,tag,finding')
+        self.assertEqual(run.returncode,0,run.stderr[-300:])
+        self.assertEqual(self.ids(page),['A3','A1','A4'])          # P2 before P10; untagged last
+        self.assertTrue('>P10</td>' in page and '>Untagged</td>' in page and 'plan order (tag)' in page)
+        self.assertTrue('<caption><b>Rows are in recommended order (plan order (tag), then release blockers first' in page)
+        self.assertTrue('id="rankorder" aria-pressed="true">↕ Recommended order' in page)
+    def test_tag_order_and_step_progress(self):
+        run,page=self.build('--tag',r'Plan: (P\d+)','--tag-order','P10,P2','--sort','tag','--progress','--columns','id,tag,finding')
+        self.assertEqual(run.returncode,0,run.stderr[-300:])
+        self.assertEqual(self.ids(page),['A1','A3','A4'])
+        self.assertTrue('Plan step P2</b> <span>50% · 1 done · 1 to do</span>' in page)   # one line, no zero parts
+        self.assertTrue('Untagged rows' in page)
+    def test_tag_needs_a_group_and_the_column_needs_tag(self):
+        self.assertNotEqual(self.build('--tag','Plan: P\\d+')[0].returncode,0)
+        self.assertNotEqual(self.build('--columns','id,tag,finding')[0].returncode,0)
+
+
+class OtherLedgerTests(LedgerHelpers, unittest.TestCase):
+    """A report names the ledgers beside its inputs that it did not read, registered or not."""
+    def test_other_ledgers_are_named_with_counts(self):
+        import json,subprocess,sys
+        d=Path(self.tmp.name)
+        (d/'README.md').write_text('<!-- unforget-registry:begin -->\n**Global**\n| key | value |\n|---|---|\n**Ledgers**\n'
+            '| name | path | role | axis | discipline | parent | death |\n|---|---|---|---|---|---|---|\n'
+            '| UNFORGET | UNFORGET.md | main | — | — | — | — |\n| SITE-UNFORGET | SITE-UNFORGET.md | domain-child | — | — | UNFORGET.md | — |\n'
+            '| GONE-UNFORGET | GONE-UNFORGET.md | domain-child | — | — | UNFORGET.md | — |\n<!-- unforget-registry:end -->\n')
+        self.path.write_text(HEADER+'| A1 | THIS | one | HIGH | @status:open |')
+        (d/'SITE-UNFORGET.md').write_text(HEADER+'| S1 | THIS | site | HIGH | @status:open |\n| S2 | NEXT | done | LOW | @status:done-verified @verified:device |')
+        (d/'AUDIT-UNFORGET.md').write_text(HEADER+'| U1 | NEXT | audit | LOW | @status:open |')
+        out=d/'r.html'
+        run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out)],capture_output=True,text=True)
+        self.assertEqual(run.returncode,0,run.stderr[-300:])
+        others={Path(o['path']).name:o for o in json.loads(run.stdout)['other_ledgers']}
+        self.assertEqual(set(others),{'SITE-UNFORGET.md','GONE-UNFORGET.md','AUDIT-UNFORGET.md'})
+        self.assertEqual((others['SITE-UNFORGET.md']['unfinished'],others['SITE-UNFORGET.md']['blockers']),(1,1))
+        self.assertFalse(others['AUDIT-UNFORGET.md']['registered'])
+        self.assertIn('missing',others['GONE-UNFORGET.md']['problem'])
+        page=out.read_text()
+        self.assertTrue('Other ledgers in this project:</b> 3 more ledgers beside the ones read, 1 not in the registry' in page)
+        run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--file',str(d/'SITE-UNFORGET.md'),'--output',str(out),'--force'],capture_output=True,text=True)
+        self.assertNotIn('SITE-UNFORGET.md',[Path(o['path']).name for o in json.loads(run.stdout)['other_ledgers']])
 
 if __name__=='__main__':unittest.main()

@@ -157,14 +157,85 @@ python3 scripts/html_report.py --file /project/Documentation/Ledgers/UNFORGET.md
   --sort risk_no_fix,urgency --output /workspace/outputs/risk-view.html
 ```
 
+### Status, urgency and likelihood
+
+Status shows an icon, a color and the word: ○ Open, ◐ In progress, ⊘ Blocked (red),
+◑ Awaiting verification (amber), ✓ Verified complete (blue), ✕ Withdrawn, ? Needs review.
+Urgency shows ▲▲ Critical, ▲ High (red), ◆ Medium (blue), ▽ Low (gray), or Unrated. No
+marker is green, and the word is always there.
+
+Likelihood shows the row's `@likelihood:` token. A row without one often rates itself in
+prose ("Likelihood: Rare, mine, reasoned"); the report reads that sentence as a fallback and
+labels the cell "from the row's text". It reads the sentence after each "Likelihood", skips a
+level inside parentheses (it qualifies the rating rather than naming a route), and, when the
+sentence names several levels, shows them all in the order written ("Improbable · Likely",
+"sorted by the first"); only the first carries its band marker, so two dots never sit side by side. The row sorts by the first level, because rows write today's rating
+first: picking the most likely one would rank "Improbable today; Likely once a caller is
+wired" by a future state, and would drop an "uncertain" a second rater gave.
+Where a token and the row's text disagree, the token wins and the cell adds "row text says
+…". The fallback is for display and sorting only: the canonical likelihood, which decides
+set-aside rows, stays token-only.
+
+### Recommended order, Next N and progress
+
+`--sort recommended` ranks rows in the order to take them on, as stated keys rather than a
+hidden score: release blockers first, then target (THIS first), ready before waiting,
+urgency, risk of not fixing, likelihood, then the smaller fix effort. It can be combined
+with other keys (`--sort recommended,id`). `readiness` and `likelihood` are also sort keys
+on their own. The page states its order above the criteria ("Order: …"), and a
+**Recommended order** button (**Report order** for other sorts) puts the rows back in that
+order after a column sort without clearing filters. Add the `rank` column to see positions.
+
+The **Next N to start** quick filter shows the first N rows, in the report's order, that can
+be started now: unfinished, not blocked, and not waiting on verification or a dependency.
+`--next N` sets N (default 10).
+
+`--progress` adds a bar over the report's scope with completed rows put back in: the same
+filters (search, target, section, ledger, IDs), any view, no status filter and no limit.
+Done counts in full, done-unverified counts half ("proof owed"), withdrawn rows are left out,
+and each row is weighted by its fix effort (trivial 0.5, small 1, medium 3, large 8, unrated
+1). The bar and its key use color, an icon and a word for each part, and the page says the
+weights are effort words, not hours. A filtered table can show only unfinished rows while
+the bar still counts what is done.
+
+```sh
+python3 scripts/html_report.py --file /project/Documentation/Ledgers/UNFORGET.md \
+  --query 'Sync redesign' --sort recommended --progress \
+  --columns rank,id,finding,status,urgency,likelihood,risk_no_fix,effort \
+  --output /workspace/outputs/plan-order.html
+```
+
+### Plan steps (tags)
+
+A plan written into the ledger as tags ("Sync redesign: closes at P3") can be read back as
+plan steps. `--tag REGEX` takes each row's tag from the first capture group of REGEX,
+searched in the row's cells and its detail block; `--tag-order P0,P1,P2` fixes the order
+(tags not listed follow in natural order, so P2 comes before P10); `--tag-label` names the
+column (default "Plan step"). This adds the `tag` column and sort key. Rows with no tag read
+**Untagged** and sort last.
+
+With `--sort recommended`, the plan's order ranks first: a plan says what comes first
+better than a computed rule does, so P2 work is never listed after P5 work. With
+`--progress`, each step gets its own bar under the overall one, in plan order, plus one for
+untagged rows.
+
+```sh
+python3 scripts/html_report.py --file /project/Documentation/Ledgers/UNFORGET.md \
+  --query 'Sync redesign' --tag 'Sync redesign(?::\s*closes at\s+|\s+)(P[0-6])' \
+  --tag-order P0,P1,P2,P3,P4,P5,P6 --sort recommended --progress \
+  --columns rank,id,tag,finding,status,urgency,likelihood,risk_no_fix,effort \
+  --output /workspace/outputs/plan-steps.html
+```
+
 ### Marker style
 
 `--marker-style shapes` replaces the red, yellow and green band dots in the Likelihood,
 1-Star Risk and risk columns with shapes: ▲ upper band (▲▲ for Critical risk), ◆ middle,
 ▽ lower, ○ none. The shapes are colored red, blue and gray, never green, so a reader who
 cannot tell red from green still sees the band. The word stays beside every marker, and the
-report's notes give the legend. The default, `emoji`, keeps the dots; risk columns then show
-the word alone. A project that always wants shapes sets `report_marker_style: shapes` in its
+report's notes give the legend. The default, `emoji`, keeps the ledger's dots in Likelihood
+and 1-Star Risk. Status, urgency and the risk columns always carry the report's own markers,
+in either style (see "Status, urgency and likelihood" below). A project that always wants shapes sets `report_marker_style: shapes` in its
 registry block; the flag overrides it for one report. With several input ledgers, shapes
 win if any input's registry asks for them. The raw ledger cells under each row's details
 are source data and keep their dots.
@@ -206,7 +277,16 @@ repeatable `--note` records gate results, limitations and reconciliation decisio
 These notes are data, not executable HTML. Run `--help` for exact supported values.
 
 The output distinguishes **blockers included** from **blockers in input files
-before filters**. Neither is automatically the whole-project gate. It preserves
+before filters**. Neither is automatically the whole-project gate.
+
+**Other ledgers in this project.** The report still reads only the files given with
+`--file`, but it names the ones it left out, so a one-ledger report never reads as the
+whole project. For each input's folder it lists every ledger the registry names and any
+`*UNFORGET.md` file there that the registry does not name (marked **Not in the
+registry**), each with its unfinished and release-blocker counts and the `--file` that
+adds it. A registered file that is missing or cannot be read is listed with the reason.
+Their rows are not in the report or its counts. The JSON printed on stdout carries the
+same list as `other_ledgers`. It preserves
 raw cells under row details, path/line citations, generation time and source hashes.
 It has no external assets, scripts or network calls and no completion checkboxes
 that could be confused with real ledger status.
@@ -299,7 +379,11 @@ remain expandable. Missing information stays **Not recorded** (owner: **Unassign
 Summary cards show blockers across **all supplied inputs before filtering**, plus
 unfinished items, verification owed, and reconciliation flags in the report.
 Browser filtering never changes those counts. Action filters are **Needs me**,
-**Ready to work on**, **Awaiting verification**, and **Needs reconciliation**.
+**Ready to work on**, **Awaiting verification**, **Needs reconciliation**, and
+**Next N to start**. Each shows how many rows it holds, such as "Ready to work on
+(0)". A quick filter with no rows says why instead of a bare "No rows match": Ready to
+work on, for example, explains that it lists only rows annotated as ready and points to
+Next N to start, which needs no annotation.
 Needs me includes suggested user assignments, visibly marked Suggested.
 A reconciliation annotation signals conflicting or outdated evidence, written by hand
 or computed from the annotation's checked claims; it never changes canonical status,

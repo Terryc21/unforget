@@ -1,5 +1,30 @@
 # Changelog
 
+### Unreleased: HTML report, phases 1 to 3
+
+- Phase 1 (d96f032): `|---|` separator lines no longer warn as unread rows; annotations may
+  carry `claimed_status`, `evidence_path` and `as_of`, checked at each build (`--stale-after`,
+  default 3 days), and a failed claim counts under Needs reconciliation; new `blast`,
+  `risk_fix` and `risk_no_fix` columns and sort keys; `--marker-style shapes`
+  (registry `report_marker_style`).
+- Likelihood falls back to the row's own "Likelihood:" sentence when there is no token,
+  labelled "from the row's text". Every level the sentence names is shown, in the order
+  written, and the row sorts by the first (today's rating). Display and sorting only: the
+  canonical likelihood, which decides set-aside, stays token-only.
+- Status and urgency carry an icon, a colour and the word; the risk columns always carry
+  their markers.
+- `--sort recommended` (release blockers, target, readiness, urgency, risk of not fixing,
+  likelihood, effort; the plan tag first with `--tag`), with the order stated above the table,
+  a "Recommended order" button, and a "Next N to start" quick filter (`--next N`).
+- `--progress` draws an effort-weighted progress bar (proof owed counts half, withdrawn rows
+  are left out); with `--tag`, one bar per plan step.
+- `--tag REGEX`, `--tag-order` and `--tag-label` add a plan-step column and sort key.
+- Quick filters show their counts, and an empty one says why.
+- "Other ledgers in this project" lists registry ledgers and unregistered `*UNFORGET.md`
+  files beside the inputs that the report did not read, with their unfinished and blocker
+  counts and the `--file` to add each (stdout JSON `other_ledgers`).
+- A lone `~` is kept in rating cells ("~13 files").
+
 ### Unreleased: reach checks
 
 - A row rated rare or improbable only because today's code cannot reach it can carry
