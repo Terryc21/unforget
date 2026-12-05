@@ -157,6 +157,23 @@ class Refusals(unittest.TestCase):
             self.refused(cmd, "runs other programs")
         for cmd in ("rg -z x app", "rg -nz x app"):
             self.refused(cmd, "decompression")
+        # A "--" that is an option's value is not the end of options: rg still reads
+        # --pre after "-e --", so the scan never stops at "--".
+        for cmd in ("rg -e -- --pre=cat x app", "rg -e -- --pre cat x app", "rg -e -- --search-zip x app"):
+            self.refused(cmd, "runs other programs")
+        self.refused("rg -e -- -z x app", "decompression")
+
+    def test_options_that_follow_symlinks(self):
+        for cmd in ("grep -R x app", "grep -rnR x app", "grep --dereference-recursive x app",
+                    "rg -L x app", "rg -nL x app", "rg --follow x app", "rg -e -- --follow x app",
+                    "find -L app -name x", "find app -follow -name x", "ls -L app", "ls -lL app",
+                    "ls --dereference app",
+                    # getopt_long takes any unambiguous prefix of a long option
+                    "grep --dereference x app", "grep --deref x app", "ls --deref app"):
+            self.refused(cmd, "follows symlinks")
+        # same letters, other meanings: grep -L lists files without a match, rg -l lists files
+        for cmd in ("grep -rL x app", "rg -l x app", "test -L app/a.txt"):
+            reach_check.validate(cmd, self.tmp)
 
     def test_paths_outside_the_project(self):
         self.refused("grep -r x ..", "outside the project root")
@@ -262,7 +279,7 @@ class Running(unittest.TestCase):
         # output expectation (the default included) would read unreachable forever.
         for check in ("`test -e app/a.txt`", "`test -e app/a.txt` expect: output",
                       "`grep -rq hello app`", "`grep --quiet hello app`", "`rg -q hello app`",
-                      "`grep -rlq hello app`"):
+                      "`grep -rlq hello app`", "`grep --qui hello app`"):
             [res], findings = self.run_ledger("**Reach check:** " + check)
             self.assertEqual(res["state"], "refused", check)
             self.assertIn("expect: exit", res["reason"], check)

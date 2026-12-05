@@ -19,7 +19,8 @@ shell. It runs only if:
   - its program is one of grep, rg, test, ls, find, named bare and resolved
     against a fixed PATH;
   - it uses none of the options that make those programs run or write
-    (find -exec/-delete/..., rg --pre/--search-zip/...);
+    (find -exec/-delete/..., rg --pre/--search-zip/...), or that follow symlinks
+    while recursing (grep -R, rg -L, find -L, ls -L), anywhere in the command;
   - no argument names an existing path outside the project root;
   - its expectation can change: `test`, or grep/rg with -q, prints nothing either
     way, so it needs `expect: exit N` (check_expectation);
@@ -59,6 +60,14 @@ SAFE_PATH = "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"
 FIND_FORBIDDEN = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-rm",
                   "-fprint", "-fprint0", "-fprintf", "-fls"}
 RG_FORBIDDEN_LONG = ("--pre", "--pre-glob", "--hostname-bin", "--search-zip")
+# Options that follow symlinks while recursing, which would carry a check outside the
+# project through a link inside it: (short letter, long names) per program. find's are
+# whole words. Without them, recursion does not follow links, and every path named on
+# the command line is already checked.
+FOLLOW_OPTIONS = {"grep": ("R", ("--dereference-recursive",)),
+                  "rg": ("L", ("--follow",)),
+                  "ls": ("L", ("--dereference",))}
+FIND_FOLLOW = {"-L", "-follow"}
 
 # Generous on purpose: a timeout is an error that blocks promote, and a first grep over
 # an 807-file tree on a cold external drive took over 5 s (measured 12/04/2026).
@@ -315,18 +324,48 @@ def _check_paths(argv: list[str], root: Path) -> None:
                 raise Refused(f"argument {cand!r} names a path outside the project root")
 
 
+def _short_cluster(a: str) -> bool:
+    return a.startswith("-") and not a.startswith("--") and len(a) > 1
+
+
+# grep and ls parse long options with getopt_long, which accepts any unambiguous
+# prefix: `grep --deref` is --dereference-recursive. rg's own parser takes only whole
+# names. A prefix that could stand for a forbidden option is refused, even one getopt
+# would reject as ambiguous.
+PREFIX_LONG_OPTIONS = {"grep", "ls"}
+
+
+def _is_long(prog: str, a: str, name: str) -> bool:
+    opt = a.split("=", 1)[0]
+    if opt == name:
+        return True
+    return prog in PREFIX_LONG_OPTIONS and len(opt) > 2 and opt.startswith("--") and name.startswith(opt)
+
+
 def _check_program_options(prog: str, args: list[str]) -> None:
+    """Every argument is checked, a `--` included: rg -e -- --pre=cat takes "--" as
+    the pattern and still reads --pre as an option, so stopping at `--` would let it
+    through. A pattern that only looks like a forbidden option is refused too; the
+    refusal says why, and the check can be rewritten."""
     if prog == "find":
         for a in args:
             if a in FIND_FORBIDDEN:
                 raise Refused(f"find {a} runs or writes; reach checks are read-only")
-    elif prog == "rg":
+            if a in FIND_FOLLOW:
+                raise Refused(f"find {a} follows symlinks, which can lead outside the project")
+        return
+    if prog in FOLLOW_OPTIONS:
+        letter, longs = FOLLOW_OPTIONS[prog]
         for a in args:
-            if a == "--":
-                break
+            long_hit = any(_is_long(prog, a, name) for name in longs)
+            if long_hit or (_short_cluster(a) and letter in a[1:]):
+                raise Refused(f"{prog} {a.split('=', 1)[0] if long_hit else '-' + letter} follows symlinks, "
+                              "which can lead outside the project")
+    if prog == "rg":
+        for a in args:
             if any(a == f or a.startswith(f + "=") for f in RG_FORBIDDEN_LONG):
                 raise Refused(f"rg {a.split('=')[0]} runs other programs; reach checks may not")
-            if a.startswith("-") and not a.startswith("--") and "z" in a[1:]:
+            if _short_cluster(a) and "z" in a[1:]:
                 raise Refused("rg -z runs decompression programs; reach checks may not")
 
 
@@ -338,9 +377,7 @@ def _prints_nothing(prog: str, args: list[str]) -> bool:
     if prog not in ("grep", "rg"):
         return False
     for a in args:
-        if a == "--":
-            break
-        if a in ("--quiet", "--silent"):
+        if any(_is_long(prog, a, name) for name in ("--quiet", "--silent")):
             return True
         if a.startswith("-") and not a.startswith("--"):
             for ch in a[1:]:

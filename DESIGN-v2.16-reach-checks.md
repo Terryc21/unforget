@@ -146,7 +146,7 @@ write one line into the ledger would want:
 | **No shell.** The command is split with `shlex` and run with `subprocess` as an argument list. Pipes, `;`, `&&`, redirections, `$(…)`, backticks, globs and `~` are never interpreted. | 1, 2 |
 | **Refuse shell syntax instead of ignoring it.** An unquoted `\| ; & < > ( )`, a `$` expansion outside single quotes, or an unquoted glob or `~` in a path argument is refused with a reason. Without a shell they would be passed through as literal text and silently change the check's meaning (a glob that matches nothing reads as "no output", that is "still unreachable"). | the silent wrong answer |
 | **Allow-list of read-only programs:** `grep`, `rg`, `test`, `ls`, `find`. The name must be bare (no `/`), and it is resolved against a fixed system `PATH`, never the inherited one, so a `grep` planted in the project or a `node_modules/.bin` is not picked up. | 1, 2, 3 |
-| **Per-program argument checks.** `find`: refuse `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`, `-fprint0`, `-fprintf`, `-fls`. `rg`: refuse `--pre`, `--pre-glob`, `--hostname-bin`, and `-z`/`--search-zip`, which run other programs. `grep`, `test` and `ls` have no option that writes or executes. | 1, 2 |
+| **Per-program argument checks.** `find`: refuse `-exec`, `-execdir`, `-ok`, `-okdir`, `-delete`, `-fprint`, `-fprint0`, `-fprintf`, `-fls`. `rg`: refuse `--pre`, `--pre-glob`, `--hostname-bin`, and `-z`/`--search-zip`, which run other programs. `grep`, `test` and `ls` have no option that writes or executes. Options that follow symlinks while recursing are refused as well: `grep -R`/`--dereference-recursive`, `rg -L`/`--follow`, `find -L`/`-follow`, `ls -L`/`--dereference`. Every argument is checked, a `--` included: `rg -e -- --pre=cat` takes `--` as the pattern and still reads `--pre` as an option. | 1, 2, 4 |
 | **Inside the project root.** The working directory is the git top level (or `--project-root`). An argument naming an existing path outside the root is refused: an absolute path, a `..` that leaves the root, a symlink that points out, or a value glued to a short option (`-f/etc/x`, `-rf/etc/x`). A word that names nothing on disk is left alone, since grep patterns such as `/api/v1` look like paths; a leading unquoted `~` is refused as shell syntax. | 4 |
 | **An expectation that can change.** `test`, and `grep`/`rg` with `-q`, `--quiet` or `--silent`, print nothing whether or not the code changed, so they are refused unless the row says `expect: exit N`. | the silent wrong answer |
 | **Minimal environment:** only `PATH` (fixed) and `LC_ALL=C`. No `RIPGREP_CONFIG_PATH`, `GREP_OPTIONS` or other variables that change a program's behavior. stdin is closed. | 1 (config-driven `--pre`), 4 |
@@ -161,8 +161,8 @@ claiming a sandbox it does not have.
 **What is left.** A read-only command can still read any file inside the project, including
 untracked secrets such as a `.env`, and print it into the report. That is the same exposure a
 session already has, since sessions read the project anyway. Symlinks inside the project that
-point outside it are followed by `grep -R`, `find -L` and `ls`; this design does not resolve
-every path the program will open. Running the checks on a ledger from someone you do not trust
+point outside it are not followed: the options that follow them while recursing are refused,
+and every path named on the command line is resolved before it runs. Running the checks on a ledger from someone you do not trust
 is still a decision to read their commands first: `--run-reach-checks` prints each command it
 ran.
 

@@ -17,6 +17,9 @@
   reported. Plain `verify` runs nothing; it only warns (`reach-check-incomplete`) when a row has
   one label without the other. Design and threat model: `DESIGN-v2.16-reach-checks.md`.
 - A reach check's command no longer counts as a file citation for the `stale-recipe` warning.
+- Hardening after review: every argument is checked for forbidden options, a `--` included
+  (`rg -e -- --pre=cat` takes `--` as the pattern and still reads `--pre`), and options that
+  follow symlinks while recursing (`grep -R`, `rg -L`, `find -L`, `ls -L`) are refused.
 
 ### v2.15.1: a Likelihood column, dot-and-word 1-Star Risk, and the GitHub survey in worktrees (2026-11-21) · patch
 
