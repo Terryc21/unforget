@@ -240,11 +240,12 @@ Closed rows are never counted as waiting.
 
 ### How set-aside rows appear
 
-- **`list`** leaves them out by default and prints one line instead, taken from the
-  classifier's `summary_line`: `Set aside: 9 (rare 5, improbable 4)`. `list --parked`
-  shows them.
-- **HTML reports** leave them out and count them in a note; `--include-set-aside` shows
-  them. A set-aside row that still blocks release is always shown.
+- **`list`** leaves them out by default and counts them in its accounting line
+  (`reference/commands/list.md` § Output format), after its filters: `Set aside by
+  likelihood: 9 (rare 5, improbable 4)`. `list --parked` shows them.
+- **HTML reports** leave them out and count them in the report's accounting line;
+  `--include-set-aside` shows them (other filters still apply). A set-aside row that still
+  blocks release is always shown.
 - **`--view=next`** never picks a set-aside or parked row.
 - Under the rule above, a set-aside row is started only when the user names it, or under
   (c) when it sits directly in the path of the current task.

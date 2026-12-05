@@ -179,7 +179,8 @@ class ReportTests(unittest.TestCase):
     def test_set_aside_rows_left_out_and_counted(self):
         data = self.run_report(LEDGER)
         self.assertEqual(data["set_aside_hidden"], {"rare": 1})
-        self.assertTrue(any("Set aside as unlikely" in w for w in data["warnings"]))
+        self.assertTrue(any("Set aside by likelihood: 1 (rare 1)" in w for w in data["warnings"]))
+        self.assertEqual(data["accounting"]["set_aside_hidden"], 1)
         shown = self.run_report(LEDGER, "--include-set-aside")
         self.assertEqual(shown["set_aside_hidden"], {})
         self.assertEqual(shown["rows"], data["rows"] + 1)

@@ -1,5 +1,6 @@
 """Observable report invariants, not wording snapshots."""
 import importlib.util
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -112,7 +113,7 @@ class LimitAndFilterTests(LedgerHelpers, unittest.TestCase):
     def test_cut_note_is_visible_not_collapsed(self):
         rows=self.rated('| A1 | NEXT | a | HIGH | Good | Small | @status:open |\n| A2 | NEXT | b | LOW | Good | Small | @status:open |')
         a=self.args('--limit','1');page=h.render(h.select(rows,a),[],[],a,0)
-        shown=page.find('Showing 1 of 2');collapsed=page.find('<summary>Criteria')
+        shown=page.find('Past the limit of 1: 1');collapsed=page.find('<summary>Criteria')   # the accounting line, still above the fold
         self.assertNotEqual(shown,-1);self.assertLess(shown,collapsed)
     def test_no_limit_means_no_cap(self):
         rows=self.rated('| A1 | NEXT | a | HIGH | Good | Small | @status:open |\n| A2 | NEXT | b | LOW | Good | Small | @status:open |')
@@ -546,5 +547,100 @@ class OtherLedgerTests(LedgerHelpers, unittest.TestCase):
         self.assertTrue('Other ledgers in this project:</b> 3 more ledgers beside the ones read, 1 not in the registry' in page)
         run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--file',str(d/'SITE-UNFORGET.md'),'--output',str(out),'--force'],capture_output=True,text=True)
         self.assertNotIn('SITE-UNFORGET.md',[Path(o['path']).name for o in json.loads(run.stdout)['other_ledgers']])
+
+class AccountingTests(LedgerHelpers, unittest.TestCase):
+    """ledger-thinning r2 (views only), accepted by Astra 12/05/2026 with conditions C1 and C2:
+    every row read is counted once, under the first rule that excludes it; Next N never picks a
+    parked row; parking fields never change search; labels say what the reveal flags do."""
+    ROWS=('| A1 | NEXT | Sync redesign: tooltip | LOW | Good | Small | @status:open |\n'
+          '| A2 | NEXT | Sync redesign: label | LOW | Good | Small | @status:done-verified @verified:device |\n'
+          '| A3 | SOMEDAY | Sync redesign: big cleanup | LOW | Good | Large | @status:open @likelihood:rare @parked:likelihood |\n'
+          '| A4 | SOMEDAY | Other: cosmetic | LOW | Good | Small | @status:open @likelihood:rare @parked:likelihood |\n'
+          '| A5 | NEXT | Sync redesign: logged by a session | LOW | Good | Small | @status:open @parked |\n'
+          '| A6 | NEXT | Other: blocked thing | LOW | Good | Small | @status:blocked @likelihood:improbable @parked:likelihood |\n'
+          '| A7 | THIS | Sync redesign: blocker | HIGH | Good | Small | @status:open |\n'
+          '| A8 | NEXT | Sync redesign: withdrawn | LOW | Good | Small | @status:withdrawn |\n')
+    def acct(self,*flags):
+        rows,_,_=self.load(self.ROWS,HEADER_RATED);a=self.args(*flags);shown=h.select(rows,a)
+        acc=a.select_info['accounting'];self.assertEqual(acc['read'],acc['outside_scope']+acc['in_scope'],(flags,acc))
+        self.assertEqual(acc['in_scope'],acc['shown']+acc['hidden_by_view']+acc['set_aside_hidden']+acc['past_limit'])
+        return rows,a,shown,acc
+    def test_partition_sums_for_every_combination(self):
+        for flags in ((),('--view','all'),('--view','completed'),('--status','done-verified'),('--query','Sync redesign'),
+                      ('--include-set-aside',),('--limit','1'),('--effort','trivial'),('--id','A3'),('--target','NEXT','--limit','1'),
+                      ('--query','Sync redesign','--effort','large','--include-set-aside')):
+            self.acct(*flags)
+    def test_scoped_report_counts_only_its_own_set_aside_rows(self):
+        _,_,_,acc=self.acct('--query','Sync redesign')
+        self.assertEqual(acc['set_aside_hidden'],1)                       # A3 only; A4 and A6 are outside the search
+        self.assertEqual(acc['outside_by_filter'],{'search':2})
+    def test_status_replaces_the_view(self):
+        _,_,shown,acc=self.acct('--status','done-verified')
+        self.assertEqual([r['id'] for r in shown],['A2']);self.assertEqual(acc['hidden_by_view'],0)
+        self.assertEqual(acc['outside_by_filter'].get('status'),7)
+    def test_blocked_set_aside_row_stays_hidden(self):
+        _,_,shown,acc=self.acct()
+        self.assertNotIn('A6',[r['id'] for r in shown]);self.assertEqual(acc['set_aside_hidden'],3)
+    def test_completed_view_names_unfinished_rows(self):
+        rows,a,_,acc=self.acct('--view','completed')
+        self.assertEqual(acc['view_hides'],'unfinished');self.assertIn('Hidden by the view: ',h.accounting_line(a,['UNFORGET.md']))
+    def test_shown_rows_unchanged_by_the_reorder(self):
+        # Control: the same rows as the pre-change selector for a plain unfinished report.
+        _,_,shown,_=self.acct()
+        self.assertEqual(sorted(r['id'] for r in shown),['A1','A5','A7'])
+    def test_parked_waiting_is_a_subset_of_shown_and_never_finished(self):
+        _,a,_,acc=self.acct()
+        self.assertEqual(acc['parked_shown'],1)                           # A5, counted once, as shown
+        self.assertIn('Shown: 3, 1 of them parked and waiting for you.',h.accounting_line(a,['UNFORGET.md']))
+        rows,_,_=self.load('| B1 | NEXT | x | LOW | @status:done-verified @verified:device @parked |')
+        b=self.args('--view','all');h.select(rows,b);self.assertEqual(b.select_info['accounting']['parked_shown'],0)
+    def test_c2_set_aside_count_comes_before_effort(self):
+        # Astra r2 C2: a Large parked row in a trivial-effort report is counted as set aside, and
+        # --include-set-aside alone will not show it, so the line must say other filters still apply.
+        _,a,shown,acc=self.acct('--query','Sync redesign','--effort','trivial')
+        self.assertEqual(acc['set_aside_hidden'],1)
+        line=h.accounting_line(a,['UNFORGET.md'])
+        self.assertIn('other filters still apply',line);self.assertIn('Counted before the effort and ROI filters',line)
+        _,b,shown2,_=self.acct('--query','Sync redesign','--effort','trivial','--include-set-aside')
+        self.assertNotIn('A3',[r['id'] for r in shown2])
+    def test_c2_finished_row_filtered_by_effort_counts_under_the_view(self):
+        _,_,_,acc=self.acct('--effort','trivial')
+        self.assertEqual(acc['hidden_by_view'],2)                         # A2 and A8 are finished: counted under the view,
+        self.assertEqual(acc['outside_by_filter']['effort'],3)            # never by the effort filter (A1, A5, A7 are Small)
+    def test_limit_never_cuts_a_blocker_and_is_counted(self):
+        _,_,shown,acc=self.acct('--limit','1')
+        self.assertIn('A7',[r['id'] for r in shown]);self.assertEqual(acc['shown']+acc['past_limit'],3)
+    def test_next_n_never_marks_a_parked_row(self):
+        rows,_,_=self.load(self.ROWS,HEADER_RATED)
+        a=self.args('--include-set-aside','--view','all','--columns','id,finding');h.prepare_presentation(rows)
+        out=h.render(h.select(rows,a),[],[],a,0)
+        for rid,want in (('A1','true'),('A3','false'),('A5','false'),('A7','true')):
+            row=re.search(rf'<tr [^>]*>(?:(?!</tr>).)*?>{rid}<',out,re.S)[0]
+            self.assertIn(f'data-next="{want}"',row,rid)
+        self.assertIn('blocked, waiting on verification or a dependency, or parked',out)
+    def test_c1_parking_fields_do_not_change_search(self):
+        rows,_,_=self.load('| T1 | NEXT | Tooltip alignment | LOW | @status:open |\n| T2 | NEXT | Another | LOW | @status:open @parked |')
+        self.assertIn('parked',rows[0]);self.assertNotIn('parked',h.public(rows[0]))   # internal, not searchable
+        a=self.args('--query','parked');shown=h.select(rows,a)
+        self.assertEqual([r['id'] for r in shown],['T2'])                     # matches T2's own source text only
+        h.prepare_presentation(rows);out=h.render(h.select(rows,self.args()),[],[],self.args(),0)
+        t1=re.search(r'<tr [^>]*data-search="([^"]*)"[^>]*>(?:(?!</tr>).)*?>T1<',out,re.S)[1]
+        self.assertNotIn('parked',t1)                                         # the page search projection too
+    def test_c2_progress_label_names_its_differences(self):
+        import json,subprocess,sys
+        self.path.write_text(HEADER_RATED+self.ROWS)
+        out=Path(self.tmp.name)/'p.html'
+        subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),'--progress','--limit','1',
+                        '--status','open'],capture_output=True,text=True,check=True)
+        page=out.read_text()
+        self.assertIn('it ignores --status',page);self.assertIn('it ignores --limit',page);self.assertIn('it leaves out 1 withdrawn row',page)
+    def test_json_keeps_keys_and_adds_accounting(self):
+        import json,subprocess,sys
+        self.path.write_text(HEADER_RATED+self.ROWS);out=Path(self.tmp.name)/'j.html'
+        data=json.loads(subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out)],
+                                       capture_output=True,text=True,check=True).stdout)
+        for key in ('matched','set_aside_hidden','accounting'):self.assertIn(key,data)
+        self.assertEqual(data['accounting']['read'],8)
+
 
 if __name__=='__main__':unittest.main()

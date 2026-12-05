@@ -1,5 +1,21 @@
 # Changelog
 
+### Unreleased: views account for every row
+
+- The HTML report prints one line above the table that accounts for every row it read: how
+  many fell outside its filters (by filter), how many the view hid, how many are set aside by
+  likelihood, how many the limit cut, and how many are shown. Each row is counted once, under
+  the first rule that excludes it, and the line says what each reveal flag will and will not
+  show. A report scoped to one plan now counts only that plan's set-aside rows (it used to
+  count the whole ledger's). The stdout JSON adds `accounting`; `matched` and
+  `set_aside_hidden` keep their keys. This replaces the separate limit and set-aside notes.
+- The "Next N to start" filter never suggests a parked row, bare or set aside, even when the
+  report shows it.
+- The progress bar's key says how its rows differ from the table's when they do.
+- `list` prints the same accounting line, and `--view=next` states the pool it picked from.
+- Reviewed as collabo item ledger-thinning (design accepted by the reviewer with two
+  conditions, both covered by tests here).
+
 ### Unreleased: HTML report circles and pictographs
 
 - Every rating level in the HTML report is one circle the page draws, beside the level word:

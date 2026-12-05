@@ -364,7 +364,10 @@ def load_vocab(ledger_dir):
     return vocab, notes
 
 
-INTERNAL = {'vocab_key'}
+# Internal row fields: never searched (--query and the page search both read public(row)) and
+# never rendered. The parking fields are here so a search for "parked" cannot start matching
+# every row by the field name alone (Astra, ledger-thinning r2, condition C1).
+INTERNAL = {'vocab_key', 'parked', 'parked_reason'}
 
 
 def public(row):
@@ -451,7 +454,8 @@ def read_ledger(path):
         rows.append(dict(id=ident, ledger=path.name, source=str(path), line=n, section=section,
                          finding=finding, status=status, target=target, urgency=urgency,
                          blocker=evaluated['blocks_release'], completed=evaluated['completed'],
-                         set_aside=evaluated['set_aside'], likelihood=evaluated['likelihood'] or '', basis=evaluated.get('basis') or '',
+                         set_aside=evaluated['set_aside'], parked=evaluated.get('parked', False), parked_reason=evaluated.get('parked_reason'),
+                         likelihood=evaluated['likelihood'] or '', basis=evaluated.get('basis') or '',
                          likelihood_text=(text_levels or [''])[0], likelihood_readings=text_levels,
                          onestar=data.get('1-star risk', ''),
                          blast=data.get('blast radius', ''), risk_fix=data.get('risk: fix', ''),
@@ -617,17 +621,33 @@ def sort_key(row, fields):
 
 
 def select(rows, args):
-    """Filter, sort, then cap. Records what it did in args.select_info for the report notes."""
+    """Filter, sort, then cap. Records what it did in args.select_info for the report notes.
+
+    Every row read lands in exactly one place, under the FIRST rule that excludes it
+    (ledger-thinning r2, accepted by Astra 12/05/2026 with conditions C1 and C2):
+    attribute filters, then the view (or --status, which replaces it), then set aside,
+    then effort/ROI, then the limit; anything left is shown. Moving the set-aside test
+    after the attribute filters changes no shown row (both only exclude); it makes a
+    scoped report count only its own set-aside rows."""
     result, unclassified, hidden = [], dict(effort=0, roi=0), {}
+    outside, by_view = {}, 0
+    def out(name):
+        outside[name] = outside.get(name, 0) + 1
     for r in rows:
         key=r['ledger']+'::'+r['id']
-        if args.id and key not in args.id and r['id'] not in args.id: continue
-        if args.exclude_id and (key in args.exclude_id or r['id'] in args.exclude_id): continue
+        if args.id and key not in args.id and r['id'] not in args.id: out('id'); continue
+        if args.exclude_id and (key in args.exclude_id or r['id'] in args.exclude_id): out('exclude-id'); continue
+        if args.blockers_only and not r['blocker']: out('blockers-only'); continue
+        if args.target and r['target'] not in args.target: out('target'); continue
+        if args.urgency and r['urgency'] not in args.urgency: out('urgency'); continue
+        if args.ledger and r['ledger'] not in args.ledger: out('ledger'); continue
+        if args.section and not any(s.casefold() in r['section'].casefold() for s in args.section): out('section'); continue
+        if args.query and args.query.casefold() not in json.dumps(public(r),ensure_ascii=False).casefold(): out('search'); continue
         if args.status:
-            if r['status'] not in args.status: continue
-        elif args.view == 'unfinished' and r['completed']: continue
-        elif args.view == 'completed' and not r['completed']: continue
-        if args.blockers_only and not r['blocker']: continue
+            # An explicit --status replaces the view, as it always has.
+            if r['status'] not in args.status: out('status'); continue
+        elif args.view == 'unfinished' and r['completed']: by_view += 1; continue
+        elif args.view == 'completed' and not r['completed']: by_view += 1; continue
         # Rows set aside by likelihood are not actionable work (reference/pickup.md):
         # left out unless asked for, named by --id, or still a release blocker (a
         # report never hides a blocker). They are counted, never silently dropped.
@@ -635,44 +655,71 @@ def select(rows, args):
                 and not getattr(args, 'include_set_aside', False) and not args.id):
             hidden[r['likelihood'] or 'unrated'] = hidden.get(r['likelihood'] or 'unrated', 0) + 1
             continue
-        if args.target and r['target'] not in args.target: continue
-        if args.urgency and r['urgency'] not in args.urgency: continue
-        if args.ledger and r['ledger'] not in args.ledger: continue
-        if args.section and not any(s.casefold() in r['section'].casefold() for s in args.section): continue
-        if args.query and args.query.casefold() not in json.dumps(public(r),ensure_ascii=False).casefold(): continue
         # Effort and ROI filters run last so the unclassified counts cover only rows
         # every other filter let through: those are the rows the filter may be hiding.
         for field, wanted, of in (('effort', args.effort, effort_of), ('roi', args.roi, roi_of)):
             if wanted:
                 level_ = of(r)
                 if level_ == 'unrated' and 'unrated' not in wanted: unclassified[field] += 1
-                if level_ not in wanted: break
+                if level_ not in wanted: out(field); break
         else:
             result.append(r.copy())
     fields = list(args.sort)
     if args.limit and 'effort' not in fields: fields.append('effort')  # ties at the cut: faster fix first
     result.sort(key=lambda r:sort_key(r,fields))
-    matched, extra = len(result), 0
+    matched, extra, cut = len(result), 0, 0
     if args.limit and matched > args.limit:
         head = result[:args.limit]
         beyond = [r for r in result[args.limit:] if r['blocker']]  # a cap never hides a release blocker
         extra = len(beyond)
+        cut = matched - args.limit - extra
         result = head + beyond
     for n,r in enumerate(result,1):r['rank']=n
-    args.select_info = dict(matched=matched, shown=len(result), extra_blockers=extra, unclassified=unclassified, set_aside_hidden=hidden)
+    accounting = dict(
+        read=len(rows), outside_scope=sum(outside.values()), outside_by_filter=outside,
+        hidden_by_view=by_view, view_hides=('finished' if args.view == 'unfinished' else 'unfinished') if by_view else '',
+        set_aside_hidden=sum(hidden.values()), past_limit=cut, shown=len(result),
+        # A shown row parked for a reason other than likelihood, or a bare @parked one, is named
+        # as a subset of shown, never added to the sum. A finished row is never "waiting".
+        parked_shown=sum(1 for r in result if r.get('parked') and not r['completed']))
+    accounting['in_scope'] = accounting['shown'] + by_view + accounting['set_aside_hidden'] + cut
+    args.select_info = dict(matched=matched, shown=len(result), extra_blockers=extra, unclassified=unclassified,
+                            set_aside_hidden=hidden, accounting=accounting)
     return result
+
+
+FILTER_WORDS = {'id': '--id', 'exclude-id': '--exclude-id', 'blockers-only': '--blockers-only', 'target': 'target',
+                'urgency': 'urgency', 'ledger': 'ledger', 'section': 'section', 'search': 'search', 'status': 'status',
+                'effort': 'effort', 'roi': 'ROI'}
+
+
+def accounting_line(args, ledgers):
+    """One sentence that accounts for every row read (R5). Each row is counted once, under
+    the first rule that excludes it, so a count is not a census of every filter (C2)."""
+    a = args.select_info['accounting']
+    names = ', '.join(dict.fromkeys(ledgers)) or 'the input ledgers'
+    parts = [f"Read {a['read']} row{'s' if a['read'] != 1 else ''} from {names}; each is counted once, under the first rule that excludes it."]
+    if a['outside_scope']:
+        by = ', '.join(f"{FILTER_WORDS.get(k, k)} {n}" for k, n in a['outside_by_filter'].items())
+        parts.append(f"Outside this report's filters: {a['outside_scope']} ({by}).")
+    if a['hidden_by_view']:
+        parts.append(f"Hidden by the view: {a['hidden_by_view']} {a['view_hides']} (show them with --view all).")
+    if a['set_aside_hidden']:
+        hidden = args.select_info['set_aside_hidden']
+        kinds = ', '.join(f'{k} {n}' for k, n in sorted(hidden.items()))
+        later = ' Counted before the effort and ROI filters, so some may stay hidden.' if (args.effort or args.roi) else ''
+        parts.append(f"Set aside by likelihood: {a['set_aside_hidden']} ({kinds}); --include-set-aside shows them, and other filters still apply.{later}")
+    if a['past_limit']:
+        parts.append(f"Past the limit of {args.limit}: {a['past_limit']} (release blockers are never cut; raise --limit to see more).")
+    waiting = f", {a['parked_shown']} of them parked and waiting for you" if a['parked_shown'] else ''
+    parts.append(f"Shown: {a['shown']}{waiting}.")
+    return ' '.join(parts)
 
 
 def selection_notes(args):
     """Report notes describing what select() cut or could not classify. Call after select()."""
     info, notes = args.select_info, []
-    if args.limit and info['matched'] > args.limit:
-        tail = f"; {info['extra_blockers']} more release blocker(s) are shown beyond the limit." if info['extra_blockers'] else '.'
-        notes.append(f"Showing {info['shown'] - info['extra_blockers']} of {info['matched']} matching rows (limit {args.limit}, ties broken by lowest fix effort){tail}")
-    hidden = info.get('set_aside_hidden') or {}
-    if hidden:
-        parts = ', '.join(f'{k} {n}' for k, n in sorted(hidden.items()))
-        notes.append(f"Set aside as unlikely and left out: {sum(hidden.values())} ({parts}); rerun with --include-set-aside to see them.")
+    notes.append(accounting_line(args, getattr(args, 'ledger_names', [])))
     for field, flag in (('effort', args.effort), ('roi', args.roi)):
         if flag and info['unclassified'][field]:
             notes.append(f"{info['unclassified'][field]} row(s) that passed every other filter have no recognizable {field} and are excluded by --{field}; rerun with --{field} unrated to see them, or map their words with report_{field}_words in the ledger README's registry block.")
@@ -763,7 +810,7 @@ def order_sentence(keys):
     return 'Order: ' + ', then '.join(SORT_WORDS.get(k, k) for k in keys) + '; ties keep ledger order.'
 
 
-def progress_html(rows, label, compact=False):
+def progress_html(rows, label, compact=False, basis=''):
     """A progress bar over rows (the report's scope, completed rows included), weighted by fix effort.
 
     Done counts in full, done-unverified (proof owed) counts half, withdrawn rows are left
@@ -798,7 +845,8 @@ def progress_html(rows, label, compact=False):
             f'<span class="p-owed" style="width:{pct(owed) / 2:.1f}%"></span></div>'
             f'<p class="pkey"><span><i class="p-done"></i> ✓ Done</span><span><i class="p-owed"></i> ◑ Proof owed (half)</span>'
             f'<span><i class="p-left"></i> ○ To do</span> <small>Weighted by fix effort (trivial 0.5, small 1, '
-            f'medium 3, large 8, unrated 1), not hours. Withdrawn rows are not counted.</small></p></section>')
+            f'medium 3, large 8, unrated 1), not hours. Withdrawn rows are not counted.'
+            + (f' {E(basis)}' if basis else '') + '</small></p></section>')
 
 
 def parser():
@@ -909,7 +957,9 @@ def render(rows, sources, warnings, args, total_blockers):
         search=' '.join(' '.join(str(v) for v in public(r).values()).casefold().split())
         # Each quick filter is independent of presentation wording and never changes the source gate.
         # "Next N": the first N rows, in this report's order, that can be started now.
-        startable=not r['completed'] and r['status']!='blocked' and r['readiness']!='waiting'
+        # A parked row, bare or with a reason, is never a "start next" suggestion (pickup.md,
+        # list.md), even when it is shown; a parked THIS row still blocks release.
+        startable=not r['completed'] and r['status']!='blocked' and r['readiness']!='waiting' and not r.get('parked')
         is_next=startable and next_left>0
         if is_next: next_left-=1
         flags={'mine':r['owner_kind']=='user','ready':r['readiness']=='ready',
@@ -998,7 +1048,18 @@ def main():
             scope=copy.copy(args);scope.view='all';scope.status=None;scope.limit=None;scope.include_set_aside=True
             label=args.query or (', '.join(args.section) if args.section else args.title)
             scoped=select(rows,scope)
-            args.progress_html=progress_html(scoped,label)
+            # Say how the bar's rows differ from the table's, where they do (Astra r2, condition C2):
+            # it is not the table's denominator.
+            differ=[]
+            table=copy.copy(args);select(rows,table);acct=table.select_info['accounting']
+            if acct['hidden_by_view'] or acct['set_aside_hidden']:
+                differ.append('it includes the finished and set-aside rows the table hides')
+            if args.status: differ.append('it ignores --status')
+            if args.limit: differ.append('it ignores --limit')
+            withdrawn=sum(r['status']=='withdrawn' for r in scoped)
+            if withdrawn: differ.append(f'it leaves out {withdrawn} withdrawn row'+('' if withdrawn==1 else 's'))
+            basis=('Unlike the table, '+', '.join(differ)+'.') if differ else ''
+            args.progress_html=progress_html(scoped,label,basis=basis)
             if tags:
                 # One bar per plan step, in plan order: how far each step has got.
                 bars=[progress_html([r for r in scoped if r['tag']==t],f'{args.tag_label} {t}',True) for t in tags]
@@ -1006,11 +1067,12 @@ def main():
                 if untagged: bars.append(progress_html(untagged,'Untagged rows',True))
                 args.progress_html+='<section class="progress psteps" aria-label="Progress by plan step">'+''.join(bars)+'</section>'
         args.others=other_ledgers(paths)
+        args.ledger_names=[p.name for p in paths]
         selected=select(rows,args)
         report=render(selected,sources,warnings,args,sum(r['blocker'] for r in rows))
         warnings=warnings+selection_notes(args)   # still reported to the caller on stdout
         output.parent.mkdir(parents=True,exist_ok=True);output.write_text(report,encoding='utf-8')
-        print(json.dumps(dict(output=str(output),rows=len(selected),matched=args.select_info['matched'],unclassified=args.select_info['unclassified'],set_aside_hidden=args.select_info['set_aside_hidden'],blockers_in_report=sum(r['blocker'] for r in selected),blockers_in_inputs=sum(r['blocker'] for r in rows),annotation_checks=checks,marker_style=args.marker_style,other_ledgers=[{k:o[k] for k in ('path','registered','unfinished','blockers','problem')} for o in args.others],warnings=warnings)))
+        print(json.dumps(dict(output=str(output),rows=len(selected),matched=args.select_info['matched'],unclassified=args.select_info['unclassified'],set_aside_hidden=args.select_info['set_aside_hidden'],accounting=args.select_info['accounting'],blockers_in_report=sum(r['blocker'] for r in selected),blockers_in_inputs=sum(r['blocker'] for r in rows),annotation_checks=checks,marker_style=args.marker_style,other_ledgers=[{k:o[k] for k in ('path','registered','unfinished','blockers','problem')} for o in args.others],warnings=warnings)))
     except (ValueError,OSError,TypeError,KeyError) as e:p.error(str(e))
 
 if __name__=='__main__':main()

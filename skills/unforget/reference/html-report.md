@@ -124,7 +124,7 @@ python3 scripts/html_report.py --file /project/Documentation/Ledgers/UNFORGET.md
 
 `--limit N` shows the first N rows after sorting, for requests such as "top ten most
 urgent". A cap never hides a release blocker: blockers ranked below the cut are still
-shown and counted separately, and the report notes "Showing N of M matching rows". Ties
+shown and counted, and the accounting line (below) says how many rows the limit left out. Ties
 at the cut go to the lower fix effort unless `effort` is already in `--sort`. `--effort`
 (`trivial|small|medium|large|unrated`) and `--roi` (`excellent|good|fair|marginal|poor|unrated`)
 filter on the first recognized word of the cell, so "Small-Med" counts as small; repeat a
@@ -199,8 +199,30 @@ on their own. The page states its order above the criteria ("Order: …"), and a
 order after a column sort without clearing filters. Add the `rank` column to see positions.
 
 The **Next N to start** quick filter shows the first N rows, in the report's order, that can
-be started now: unfinished, not blocked, and not waiting on verification or a dependency.
-`--next N` sets N (default 10).
+be started now: unfinished, not blocked, not waiting on verification or a dependency, and not
+parked. A parked row (bare `@parked` or `@parked:likelihood`) is never suggested, even when the
+report shows it; a parked THIS row still blocks release. `--next N` sets N (default 10).
+
+### What the report left out
+
+Above the table, one line accounts for every row the report read from its input ledgers:
+
+> Read 895 rows from UNFORGET.md; each is counted once, under the first rule that excludes it.
+> Outside this report's filters: 499 (search 499). Hidden by the view: 310 finished (show them
+> with --view all). Shown: 86.
+
+Each row lands in exactly one group, under the first rule that excludes it, in this order:
+the attribute filters (`--id`, `--exclude-id`, `--blockers-only`, `--target`, `--urgency`,
+`--ledger`, `--section`, `--query`); the view, or `--status`, which replaces the view; rows set
+aside by likelihood; `--effort` and `--roi`; the limit. Whatever is left is shown. So the groups
+add up to the rows read, but a count is not a census of every filter: a large set-aside row in
+a `--effort trivial` report is counted as set aside, and `--include-set-aside` alone will not
+show it, because the effort filter still applies. The line says so when it matters. Shown rows
+that are parked and waiting for you are named as part of "Shown", not added to the sum. "Rows
+read" means the rows this report's reader parsed from the named inputs; `list` reads through a
+different parser and can count a few more on some ledgers. The search box, dropdowns and quick
+filters in the page narrow the shown rows further; the page's own "X of Y rows" counter covers
+them. The stdout JSON carries the same numbers as `accounting`.
 
 `--progress` adds a bar over the report's scope with completed rows put back in: the same
 filters (search, target, section, ledger, IDs), any view, no status filter and no limit.
@@ -208,7 +230,9 @@ Done counts in full, done-unverified counts half ("proof owed"), withdrawn rows 
 and each row is weighted by its fix effort (trivial 0.5, small 1, medium 3, large 8, unrated
 1). The bar and its key use color, an icon and a word for each part, and the page says the
 weights are effort words, not hours. A filtered table can show only unfinished rows while
-the bar still counts what is done.
+the bar still counts what is done. When the bar's rows differ from the table's, its key says
+how: it includes the finished and set-aside rows the table hides, it ignores `--status` or
+`--limit`, or it leaves out withdrawn rows.
 
 ```sh
 python3 scripts/html_report.py --file /project/Documentation/Ledgers/UNFORGET.md \
