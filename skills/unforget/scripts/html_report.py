@@ -44,7 +44,7 @@ READINESS = {'ready': 0, 'unknown': 1, 'waiting': 2}
 DEFAULT_NEXT = 10
 # Effort weights for the progress bar (the same weights the Table View Skill revisions used).
 EFFORT_WEIGHT = {'trivial': 0.5, 'small': 1, 'medium': 3, 'large': 8, 'unrated': 1}
-MARKER_STYLES = ('emoji', 'shapes')
+MARKER_STYLES = ('emoji', 'shapes', 'circles')  # retired 12/05/2026: always circles; old values are accepted and ignored
 DEFAULT_STALE_AFTER = 3  # days before an annotation's as_of reads as stale
 EFFORT = {'trivial': 0, 'small': 1, 'medium': 2, 'large': 3, 'unrated': 4}
 EFFORT_WORDS = {'triv': 'trivial', 'trivial': 'trivial', 'sml': 'small', 'small': 'small',
@@ -102,45 +102,79 @@ LIKELIHOOD_BAND = parse_status.LIKELIHOOD_BAND
 ONESTAR_ORDER = (('🔴', 0), ('🟡', 1), ('🟢', 2), ('⚪', 3))
 
 
-# --marker-style shapes (or report_marker_style: shapes in the registry) swaps the
-# colored band dots for shapes, so a reader who cannot tell red from green still sees
-# the band: ▲ upper, ◆ middle, ▽ lower, ○ none. The word stays beside every marker,
-# and the shape colors avoid green (red, blue, gray), so green never sits beside red.
-SHAPE_FOR_DOT = {'🔴': ('▲', 'high'), '🟠': ('▲', 'high'), '🟡': ('◆', 'mid'),
-                 '🟢': ('▽', 'low'), '⚪': ('○', 'low')}
-RISK_SHAPE = {'critical': ('▲▲', 'high'), 'high': ('▲', 'high'), 'medium': ('◆', 'mid'),
-              'low': ('▽', 'low'), 'cosmetic': ('▽', 'low'), 'none': ('▽', 'low')}
+# Every rating level the page shows is ONE circle drawn by the page (CSS, never an emoji)
+# plus the level word, in Terry's palette (12/05/2026; memory feedback-rating-color-shape-palette):
+# red, blue, yellow, white, never green or orange, and no triangles or diamonds. The word
+# carries the meaning; the circle reinforces it. White is only for the lowest level.
+LEVEL_COLOR = {'critical': 'red', 'high': 'blue', 'medium': 'yellow', 'low': 'white',
+               'cosmetic': 'white', 'none': 'white'}
+LIKELIHOOD_COLOR = {'certain': 'red', 'probable': 'red', 'likely': 'blue', 'unlikely': 'yellow',
+                    'rare': 'white', 'improbable': 'white'}
+# A ledger's 1-Star Risk band dot, read as a level: red risk, yellow watch, the green
+# "Clear" band as white (the lowest level). A white "n/a" dot gets no circle at all.
+ONESTAR_DOT_COLOR = {'🔴': 'red', '🟠': 'red', '🟡': 'yellow', '🟢': 'white'}
+BAND_DOTS = re.compile('[🔴🟠🟡🟢🔵⚪]\ufe0f?\\s*')
 
 
-def mark(shape, band):
-    """A shape marker; hidden from screen readers because the word beside it carries the level."""
-    return f'<span class="mark mark-{band}" aria-hidden="true">{shape}</span>'
+def circle(color):
+    """A rating circle drawn by the page; hidden from screen readers because the word beside it carries the level."""
+    return f'<span class="dot dot-{color}" aria-hidden="true"></span>'
 
 
-def shape_dots(escaped):
-    """Swap the band dots in already-escaped text for shape markers."""
-    for dot, (shape, band) in SHAPE_FOR_DOT.items():
-        escaped = escaped.replace(dot, mark(shape, band))
-    return escaped
+def likelihood_label(value, basis, style=None):
+    """HTML for a likelihood rating: a circle and the word, e.g. "Rare (reviewed)" with a white circle."""
+    if value in LIKELIHOOD_COLOR:
+        return circle(LIKELIHOOD_COLOR[value]) + E(value.title() + (f' ({basis})' if basis else ''))
+    return E(parse_status.likelihood_text(value, basis))
 
 
-def likelihood_label(value, basis, style='emoji'):
-    """HTML for a likelihood rating: band glyph and word, e.g. "🟢 Rare (reviewed)"."""
-    text = html.escape(parse_status.likelihood_text(value, basis))
-    return shape_dots(text) if style == 'shapes' else text
-
-
-def onestar_label(text, style='emoji'):
-    """HTML for a ledger 1-Star Risk cell: its band line only, e.g. "🟡 Watch (mid)".
+def onestar_label(text, style=None):
+    """HTML for a ledger 1-Star Risk cell: its band line only, e.g. "Watch (mid)" with a yellow circle.
 
     The ledger writes the cell as `strip`<br>band line; the code-span strip is
     dropped. A cell with no band line (only a strip, or empty) reads Not rated."""
     parts = []
     for part in re.split(r'<br\s*/?>', text or '', flags=re.I):
         words = re.sub(r'`[^`]*`', '', part).strip()
-        if words:
-            parts.append(shape_dots(html.escape(words)) if style == 'shapes' else html.escape(words))
+        if not words:
+            continue
+        dot = next((d for d in ONESTAR_DOT_COLOR if d in words), None)
+        words = shown_text(BAND_DOTS.sub('', words))
+        parts.append((circle(ONESTAR_DOT_COLOR[dot]) if dot else '') + E(words))
     return '<br>'.join(parts) or 'Not rated'
+
+
+# Pictographs in ledger text (Terry, 12/05/2026, "Pictographs: only 🛑, ⚠ and ✅"): titles and
+# cells the page shows drop every pictograph except those three; the raw ledger cells and
+# detail block under a row's details keep them as data. Python's re has no
+# Extended_Pictographic class (unforget is standard library only), so the set is code-point
+# ranges. Unicode's pictographic class leaves out flags (regional-indicator pairs) and skin
+# tones; both sit inside U+1F000-U+1FAFF here, and the joiners, variation selectors, keycap
+# and tag characters left behind are stripped too, so a removed emoji leaves no stray
+# piece (the Tablesmith design session's finding, 12/05/2026). Symbols that are text by
+# default (arrows, ©, ®, ™, the black star in "1★") are removed only when a variation
+# selector asks for emoji presentation.
+_PICTO_ALWAYS = ('\U0001F000-\U0001FAFF\U0001FC00-\U0001FFFD'
+                 '\u2600-\u2604\u2607-\u26FF'
+                 '\u2700-\u2705\u2708-\u2712\u2714\u2716\u271D\u2721\u2728\u2733\u2734\u2744\u2747'
+                 '\u274C\u274E\u2753-\u2755\u2757\u2763-\u2767\u2795-\u2797\u27A1\u27B0\u27BF'
+                 '\u231A\u231B\u23E9-\u23EC\u23F0\u23F3\u25FD\u25FE\u2B1B\u2B1C\u2B50\u2B55')
+_PICTO_TEXT = ('\u00A9\u00AE\u203C\u2049\u2122\u2139\u2194-\u2199\u21A9\u21AA\u2328\u2388\u23CF'
+               '\u23ED-\u23EF\u23F1\u23F2\u23F8-\u23FA\u24C2\u25AA\u25AB\u25B6\u25C0\u25FB\u25FC'
+               '\u2934\u2935\u2B05-\u2B07\u3030\u303D\u3297\u3299')
+_PICTO_BASE = f'(?:[{_PICTO_ALWAYS}]|[{_PICTO_TEXT}]\ufe0f)'
+_PICTO_TAIL = '[\ufe0f\U0001F3FB-\U0001F3FF\U000E0020-\U000E007F]*'
+PICTOGRAPH = re.compile(f'{_PICTO_BASE}{_PICTO_TAIL}(?:\u200d{_PICTO_BASE}{_PICTO_TAIL})*'
+                        '|[\ufe0f\u200d\u20e3\U000E0020-\U000E007F\u25B2\u25BC\u25B3\u25BD\u25C6\u25C7]')
+ALLOWED_PICTOGRAPHS = {'\U0001F6D1', '\u26A0', '\u2705'}
+
+
+def shown_text(text):
+    """Ledger text as a title or cell shows it: pictographs removed except 🛑, ⚠ and ✅,
+    with the parentheses and doubled spaces a removal leaves behind tidied away."""
+    out = PICTOGRAPH.sub(lambda m: m[0] if m[0].replace('\ufe0f', '') in ALLOWED_PICTOGRAPHS else '', text or '')
+    out = re.sub(r'\(\s*\)', '', out)
+    return re.sub(r'[ \t]{2,}', ' ', out).strip()
 
 
 # Blast Radius, Risk: Fix and Risk: No Fix are free text in the ledger ("🟢 Low — one
@@ -162,7 +196,7 @@ def cell_text(cell):
     """A ledger cell as plain words: no emoji, <br> or Markdown emphasis."""
     text = re.sub(r'<br\s*/?>', ' ', cell or '', flags=re.I)
     # Strip emphasis and ~~strikethrough~~ markers, but keep a lone ~: "~13 files" is approximate.
-    text = re.sub(r'~~|[*`]', '', GLYPH.sub('', text)).strip()
+    text = re.sub(r'~~|[*`]', '', GLYPH.sub('', shown_text(text))).strip()
     return '' if not text.strip('—–- ') else ' '.join(text.split())
 
 
@@ -205,9 +239,8 @@ def blast_reading(cell):
     return head, rest, (max(numbers) if numbers else 999)
 
 
-# Status, urgency and the risk columns always carry the report's own markers: shape +
-# color + word, colors red, blue, amber and gray, never green. (--marker-style only
-# decides how the ledger's own red/yellow/green dots are shown.)
+# Status carries a plain geometric mark plus the word (Terry kept these, 12/05/2026: they
+# are not pictographs). Urgency and the risk columns carry a circle plus the word.
 STATUS_ICON = {'open': '○', 'in-progress': '◐', 'blocked': '⊘', 'done-unverified': '◑',
                'done-verified': '✓', 'legacy-complete': '✓', 'withdrawn': '✕', 'unknown': '?'}
 
@@ -217,9 +250,9 @@ def status_html(status, label):
 
 
 def urgency_html(urgency):
-    if urgency not in RISK_SHAPE:
+    if urgency not in LEVEL_COLOR:
         return 'Unrated'
-    return f'<span class="level">{mark(*RISK_SHAPE[urgency])} {E(urgency.title())}</span>'
+    return f'<span class="level">{circle(LEVEL_COLOR[urgency])}{E(urgency.title())}</span>'
 
 
 def short_note(note, limit=90):
@@ -239,7 +272,7 @@ def rating_html(col, cell, style):
         head, note, _ = risk_reading(cell)
         word, kind = E(head.title()), 'level'
         if head:
-            word = mark(*RISK_SHAPE[head]) + ' ' + word
+            word = circle(LEVEL_COLOR[head]) + word
     if not head and not note:
         return 'Not recorded'
     return (f'<span class="{kind}">{word}</span>' if head else '') + short_note(note)
@@ -524,7 +557,7 @@ def project_settings(directory):
     mode=config.get('report_user_label') or 'you'
     if mode not in {'you','name'}: raise ValueError('report_user_label must be you or name.')
     markers=(config.get('report_marker_style') or 'emoji').strip().lower()
-    if markers not in MARKER_STYLES: raise ValueError('report_marker_style must be emoji or shapes.')
+    if markers not in MARKER_STYLES: markers='circles'  # retired key: any value is ignored
     return {'user_name':config.get('report_user_name') or '', 'user_label':mode,
             'assistant_label':config.get('report_assistant_label') or 'Coding assistant',
             'marker_style':markers}
@@ -785,7 +818,7 @@ def parser():
     p.add_argument('--columns',default=','.join(DEFAULT_COLUMNS),help='Visible columns: '+','.join(COLUMNS))
     p.add_argument('--annotations',type=Path)
     p.add_argument('--stale-after',type=int,default=DEFAULT_STALE_AFTER,metavar='DAYS',help=f'An annotation whose as_of is more than DAYS old needs reconciliation (default {DEFAULT_STALE_AFTER}).')
-    p.add_argument('--marker-style',choices=MARKER_STYLES,help='emoji (default) or shapes: ▲ ◆ ▽ markers instead of red/yellow/green dots, beside the same words. Overrides report_marker_style in the registry.')
+    p.add_argument('--marker-style',choices=MARKER_STYLES,help='Retired 12/05/2026: every level is drawn as a circle plus its word. Accepted and ignored, so older commands still run.')
     p.add_argument('--user-name',help='Explicit project user name; never inferred from paths or login names.')
     p.add_argument('--user-label',choices=['you','name'],help='Override the registry display preference for this report.')
     p.add_argument('--assistant-label',help='Override Coding assistant for this report.')
@@ -814,7 +847,7 @@ def render(rows, sources, warnings, args, total_blockers):
         for col in args.columns:
             value=str(r.get(col,''))
             if col=='finding':
-                title=r.get('title') or plain(r['finding'])
+                title=shown_text(r.get('title') or plain(r['finding']))
                 short=title if len(title)<=180 else title[:177].rsplit(' ',1)[0]+'…'
                 source_path=Path(r.get('source_link') or r['source'])
                 uri=source_path.as_uri() if source_path.is_absolute() else quote(source_path.as_posix(),safe='/')
@@ -823,7 +856,7 @@ def render(rows, sources, warnings, args, total_blockers):
                     ('Next action','next','Not recorded'),('Verification needed','verification','Procedure not recorded' if r['verification_owed'] else 'Not recorded'),
                     ('Last checked','last_checked','Not recorded'),('Check evidence','check_basis','Not recorded'),
                     ('Dependencies','dependencies','Not recorded'),('Readiness evidence','readiness_basis','Not recorded')]:
-                    details+=f'<p><b>{label}:</b> {E(r.get(key) or default)}</p>'
+                    details+=f'<p><b>{label}:</b> {E(shown_text(r.get(key)) or default)}</p>'
                 if r['reconciliation']: details+='<p class="notice"><b>Needs reconciliation:</b> '+E(r['reconciliation'])+'</p>'
                 if r['ux_basis']:details+='<p><b>User-impact estimate:</b> '+E(r['ux_basis'])+'</p>'
                 details+=''.join('<p class="notice">'+E(n)+'</p>' for n in r['integrity_issues'] + r['notes'])
@@ -835,13 +868,13 @@ def render(rows, sources, warnings, args, total_blockers):
             elif col=='blocker':value='<span class="badge">'+('Blocks release' if r['blocker'] else 'Not gated')+'</span>'
             elif col=='ux':value=E(r['ux'].title())+(' <small>Estimated · basis in details</small>' if r['ux']!='unrated' else '')
             elif col=='owner':
-                value=E(r['owner'] or 'Unassigned')
+                value=E(shown_text(r['owner']) or 'Unassigned')
                 if r['owner_source']:
                     text={'suggested':'Suggested','recorded':'Recorded assignment','explicit':'Explicitly assigned'}[r['owner_source']]
                     value+=f'<small class="assignment {E(r["owner_source"])}">{text}</small>'
             elif col=='status':value=status_html(r['status'],statuses[r['status']])
             elif col=='urgency':value=urgency_html(r['urgency'])
-            elif col=='tag':value=E(r.get('tag') or 'Untagged')
+            elif col=='tag':value=E(shown_text(r.get('tag')) or 'Untagged')
             elif col=='likelihood':
                 level_,source=likelihood_of(r)
                 value=likelihood_label(level_,r.get('basis') if source=='token' else None,style)
@@ -856,7 +889,7 @@ def render(rows, sources, warnings, args, total_blockers):
                     value+='<small>row text says '+E(' · '.join(lv.title() for lv in readings))+'</small>'
             elif col=='onestar':value=onestar_label(r.get('onestar'),style)
             elif col in ('blast','risk_fix','risk_no_fix'):value=rating_html(col,r.get(col),style)
-            else:value=E(value or 'Not recorded')
+            else:value=E(shown_text(value) or 'Not recorded')
             sortvalue=sort_key(r,[col])[0] if col in SORTS else r.get(col,'')
             if col=='likelihood':sortvalue=f"{sortvalue:02d}"
             if col=='onestar':sortvalue=next((str(n) for g,n in ONESTAR_ORDER if g in r.get('onestar','')),'9')
@@ -872,7 +905,7 @@ def render(rows, sources, warnings, args, total_blockers):
                'verification':r['verification_owed'],'reconciliation':bool(r['reconciliation']),'next':is_next}
         attrs=' '.join(f'data-{k}="{str(v).lower()}"' for k,v in flags.items())
         body.append(f'<tr data-source-order="{source_order[(r["ledger"], r["line"])]}" data-rank="{r["rank"]}" data-blocker="{str(r["blocker"]).lower()}" data-status="{E(r["status"])}" data-ledger="{E(r["ledger"])}" data-search="{E(search,quote=True)}" {attrs}>'+''.join(vals)+'</tr>')
-    criteria={k:getattr(args,k) for k in ['view','id','exclude_id','status','target','urgency','ledger','section','query','effort','roi','limit','blockers_only','include_set_aside','sort','columns','marker_style','tag','tag_order'] if getattr(args,k,None)}
+    criteria={k:getattr(args,k) for k in ['view','id','exclude_id','status','target','urgency','ledger','section','query','effort','roi','limit','blockers_only','include_set_aside','sort','columns','tag','tag_order'] if getattr(args,k,None)}
     options=lambda key: '<option value="">All</option>'+''.join(f'<option value="{E(v,quote=True)}">{E(statuses.get(v,v) if key=="status" else v)}</option>' for v in sorted({str(r[key]) for r in rows}))
     now=dt.datetime.now().astimezone()
     if getattr(args,'timezone',None):
@@ -932,11 +965,9 @@ def main():
             for field in ('user_name','user_label','assistant_label'):
                 if getattr(args,field,None) is not None: cfg[field]=getattr(args,field)
             settings[str(path.parent)]=cfg
-        # One page has one marker style: the flag wins; otherwise shapes if any input's registry asks for it.
-        if not args.marker_style:
-            args.marker_style='shapes' if any(c.get('marker_style')=='shapes' for c in settings.values()) else 'emoji'
-        if args.marker_style=='shapes':
-            args.note.append('Markers: ▲ upper band, ◆ middle, ▽ lower, ○ none; the word beside each marker gives the level.')
+        # Markers are always circles (Terry, 12/05/2026); --marker-style and report_marker_style are retired and ignored.
+        args.marker_style='circles'
+        args.note.append('Levels: each rating shows a circle and its word. Red: Critical, or Certain and Probable. Blue: High, or Likely. Yellow: Medium, or Unlikely. White: Low, or Rare and Improbable. The word gives the level; the circle only repeats it.')
         checks=None
         if args.annotations:
             annotate(rows,json.loads(args.annotations.read_text(encoding='utf-8')))

@@ -348,7 +348,7 @@ class RatingColumnTests(LedgerHelpers, unittest.TestCase):
         h.prepare_presentation(rows);selected=h.select(rows,args)
         self.assertEqual([r['id'] for r in selected],['A1','A2'])
         out=h.render(selected,[source],[],args,0)
-        for text in ('Blast radius','Risk: Fix','Risk: No Fix','2-5 files','data loss','▲</span> High<'):
+        for text in ('Blast radius','Risk: Fix','Risk: No Fix','2-5 files','data loss','dot-blue" aria-hidden="true"></span>High<'):
             self.assertTrue(text in out,text)
         self.assertEqual([r['id'] for r in h.select(rows,self.args('--sort','blast'))],['A1','A2'])
     def test_missing_columns_read_not_recorded(self):
@@ -357,31 +357,61 @@ class RatingColumnTests(LedgerHelpers, unittest.TestCase):
         self.assertIn('>Not recorded<',h.render(h.select(rows,args),[source],[],args,0))
 
 
-class MarkerStyleTests(LedgerHelpers, unittest.TestCase):
-    """F-U2: shapes instead of red/yellow/green dots, the word kept beside every marker."""
-    def test_shapes_replace_dots(self):
-        label=h.likelihood_label('probable','measured','shapes')
-        self.assertNotIn('🔴',label);self.assertIn('▲',label);self.assertIn('Probable (measured)',label)
-        self.assertIn('▽',h.likelihood_label('rare',None,'shapes'))
-        star=h.onestar_label('`risk‹★─›clear`<br>🟢 Clear','shapes')
-        self.assertNotIn('🟢',star);self.assertIn('Clear',star)
-    def test_emoji_stays_the_default(self):
-        self.assertEqual(h.likelihood_label('rare','reviewed'),'🟢 Rare (reviewed)')
-    def test_rendered_page_has_no_red_or_green_dots(self):
+class CircleMarkerTests(LedgerHelpers, unittest.TestCase):
+    """Terry, 12/05/2026: every level is one page-drawn circle plus its word, in red, blue, yellow
+    or white; never green or orange, no triangles or diamonds, and no emoji dots in shown cells."""
+    def test_likelihood_palette(self):
+        for level,color in (('certain','red'),('probable','red'),('likely','blue'),('unlikely','yellow'),
+                            ('rare','white'),('improbable','white')):
+            label=h.likelihood_label(level,'measured')
+            self.assertIn(f'dot-{color}',label,level);self.assertIn(level.title()+' (measured)',label)
+        self.assertNotIn('dot',h.likelihood_label('uncertain',None))   # uncertain: the word only
+        self.assertEqual(h.likelihood_label('',None),'Not rated')
+    def test_onestar_band_dots_become_circles(self):
+        self.assertIn('dot-white',h.onestar_label('`risk‹★─›clear`<br>🟢 Clear'))   # green Clear reads as the lowest level
+        self.assertIn('dot-yellow',h.onestar_label('🟡 Watch (mid)'))
+        self.assertNotIn('dot',h.onestar_label('⚪ n/a'))
+        for cell in ('🟢 Clear','🟡 Watch (mid)','🔴 Risk (high)'):self.assertNotIn(cell[0],h.onestar_label(cell))
+    def test_rendered_page_has_no_dots_shapes_or_green(self):
         import re
         rows,source,_=self.load('| A1 | NEXT | one | LOW | 🔴 High | 🟢 Low | Good | 2 | Sml | @status:open @likelihood:rare @basis:reviewed |',RATED)
-        args=self.args('--columns','id,finding,likelihood,risk_fix,risk_no_fix','--marker-style','shapes')
+        args=self.args('--columns','id,finding,urgency,likelihood,risk_fix,risk_no_fix')
         h.prepare_presentation(rows);out=h.render(h.select(rows,args),[source],[],args,0)
         # Visible cells only: the expandable source details keep the ledger's raw cells by design.
         shown=''.join(re.sub(r'<details>.*?</details>','',c,flags=re.S) for c in re.findall(r'<td[^>]*>(.*?)</td>',out,re.S))
-        self.assertIn('Rare (reviewed)',shown);self.assertIn('mark-high',shown)
-        for dot in ('🔴','🟢','🟡'):self.assertNotIn(dot,shown)
-    def test_registry_default_and_validation(self):
+        self.assertIn('Rare (reviewed)',shown);self.assertIn('dot-blue',shown);self.assertIn('dot-white',shown)
+        for mark in ('🔴','🟢','🟡','🟠','⚪','▲','◆','▽','mark-'):self.assertNotIn(mark,shown,mark)
+        css=re.search(r'<style>(.*?)</style>',out,re.S)[1].lower()
+        for word in ('green','orange','amber'):self.assertNotIn(word,css,word)
+    def test_marker_style_is_retired_but_accepted(self):
         readme=lambda v:(self.path.parent/'README.md').write_text('<!-- unforget-registry:begin -->\n**Global**\n| key | value |\n|---|---|\n'
                                                                  f'| report_marker_style | {v} |\n**Ledgers**\n<!-- unforget-registry:end -->')
-        readme('shapes');self.assertEqual(h.project_settings(self.path.parent)['marker_style'],'shapes')
-        readme('stars')
-        with self.assertRaises(ValueError):h.project_settings(self.path.parent)
+        for v in ('shapes','emoji','stars'):
+            readme(v);self.assertEqual(h.project_settings(self.path.parent)['marker_style'],'circles' if v=='stars' else v)
+        rows,source,_=self.load('| A1 | NEXT | one | HIGH | @status:open |')
+        args=self.args('--columns','id,finding,urgency','--marker-style','shapes');h.prepare_presentation(rows)
+        self.assertIn('dot-blue',h.render(h.select(rows,args),[source],[],args,0))
+
+
+class PictographTests(LedgerHelpers, unittest.TestCase):
+    """Shown titles and cells keep only 🛑, ⚠ and ✅ (Terry, 12/05/2026). Flags and skin tones are not in
+    Unicode's pictographic class, so they are tested on their own, with the joiners left behind."""
+    def test_cases(self):
+        flag='\U0001F1FA\U0001F1F8'; arm='\U0001F4AA\U0001F3FD'; family='\U0001F468\u200d\U0001F469\u200d\U0001F467'
+        cases=[('Ship it \U0001F6A2 now','Ship it now'),(f'Made in {flag} today','Made in today'),
+               (f'Strong {arm} arm','Strong arm'),(f'Family {family} sync','Family sync'),
+               ('Fog \U0001F32B\ufe0f lifts','Fog lifts'),('\U0001F6D1 Stop here','\U0001F6D1 Stop here'),
+               ('\u26a0 careful','\u26a0 careful'),('\u26a0\ufe0f careful','\u26a0\ufe0f careful'),('\u2705 done','\u2705 done'),
+               ('Rated 1\u2605 risk','Rated 1\u2605 risk'),('A \u2194 B','A \u2194 B'),('A \u2194\ufe0f B','A B'),
+               ('\u00a9 2026','\u00a9 2026'),('Item (\U0001F6A2) moved','Item moved'),('\U0001F7E1 HIGH','HIGH'),
+               ('Key 1\ufe0f\u20e3 pressed','Key 1 pressed'),('\u25b2 up \u25bd down','up down'),('plain \u2192 text \u2713','plain \u2192 text \u2713')]
+        for raw,want in cases:self.assertEqual(h.shown_text(raw),want,repr(raw))
+    def test_title_strips_but_details_keep_source(self):
+        rows,source,_=self.load('| A1 | NEXT | \U0001F6A2 Ship the \U0001F1FA\U0001F1F8 build \u26a0 now | HIGH | @status:open |')
+        args=self.args('--columns','id,finding');h.prepare_presentation(rows)
+        out=h.render(h.select(rows,args),[source],[],args,0)
+        self.assertIn('<strong>Ship the build \u26a0 now</strong>',out)
+        self.assertIn('\U0001F6A2 Ship the \U0001F1FA\U0001F1F8 build',out)   # raw ledger cell under details
 
 
 class PhaseTwoTests(LedgerHelpers, unittest.TestCase):
@@ -415,7 +445,7 @@ class PhaseTwoTests(LedgerHelpers, unittest.TestCase):
         args=self.args('--columns','id,finding,status,urgency');h.prepare_presentation(rows)
         out=h.render(h.select(rows,args),[source],[],args,0)
         self.assertTrue('class="st st-blocked"><span aria-hidden="true">⊘</span> Blocked' in out)
-        self.assertTrue('▲▲</span> Critical' in out)
+        self.assertTrue('dot-red" aria-hidden="true"></span>Critical' in out)
     def test_recommended_order_and_next(self):
         import json,subprocess,sys
         self.path.write_text(RATED+'| A1 | LATER | later | HIGH | Low | High | Good | 1 | Sml | @status:open |\n'

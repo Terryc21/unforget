@@ -159,10 +159,22 @@ python3 scripts/html_report.py --file /project/Documentation/Ledgers/UNFORGET.md
 
 ### Status, urgency and likelihood
 
-Status shows an icon, a color and the word: ○ Open, ◐ In progress, ⊘ Blocked (red),
-◑ Awaiting verification (amber), ✓ Verified complete (blue), ✕ Withdrawn, ? Needs review.
-Urgency shows ▲▲ Critical, ▲ High (red), ◆ Medium (blue), ▽ Low (gray), or Unrated. No
-marker is green, and the word is always there.
+Status shows a plain mark and the word: ○ Open, ◐ In progress, ⊘ Blocked (red text),
+◑ Awaiting verification, ✓ Verified complete (blue text), ✕ Withdrawn, ? Needs review.
+
+Every rating level is one circle the page draws (CSS, not an emoji) beside the level word,
+in four colors and never green or orange:
+
+| Circle | Urgency and risk | Likelihood | 1-Star Risk |
+|---|---|---|---|
+| Red | Critical | Certain, Probable | the ledger's red band |
+| Blue | High | Likely | |
+| Yellow | Medium | Unlikely | Watch |
+| White | Low, Cosmetic, None | Rare, Improbable | Clear (the ledger's green band) |
+| No circle | Unrated | Uncertain, n/a, Not rated | n/a |
+
+The word always carries the level; the circle only repeats it. The report's notes give the
+same legend.
 
 Likelihood shows the row's `@likelihood:` token. A row without one often rates itself in
 prose ("Likelihood: Rare, mine, reasoned"); the report reads that sentence as a fallback and
@@ -227,18 +239,19 @@ python3 scripts/html_report.py --file /project/Documentation/Ledgers/UNFORGET.md
   --output /workspace/outputs/plan-steps.html
 ```
 
-### Marker style
+### Markers and pictographs
 
-`--marker-style shapes` replaces the red, yellow and green band dots in the Likelihood,
-1-Star Risk and risk columns with shapes: ▲ upper band (▲▲ for Critical risk), ◆ middle,
-▽ lower, ○ none. The shapes are colored red, blue and gray, never green, so a reader who
-cannot tell red from green still sees the band. The word stays beside every marker, and the
-report's notes give the legend. The default, `emoji`, keeps the ledger's dots in Likelihood
-and 1-Star Risk. Status, urgency and the risk columns always carry the report's own markers,
-in either style (see "Status, urgency and likelihood" below). A project that always wants shapes sets `report_marker_style: shapes` in its
-registry block; the flag overrides it for one report. With several input ledgers, shapes
-win if any input's registry asks for them. The raw ledger cells under each row's details
-are source data and keep their dots.
+Markers are always the circles above. `--marker-style` and the registry key
+`report_marker_style` are retired (12/05/2026): both are still accepted, so older commands
+and registries keep working, but they change nothing.
+
+Titles and cells the page shows drop pictographs found in ledger text, except three: the
+stop sign, the warning sign and the check-mark button. A flag, a ship, a hand or an arm with
+a skin tone, a weather picture or a colored band dot is removed, along with the joiners and
+variation selectors it leaves behind and any parentheses left empty. Symbols that are text by
+default, such as an arrow, a copyright sign or the star in "1★", are kept unless the text asks
+for their emoji form. The raw ledger cells and detail block under each row's details are
+source data and keep everything.
 
 ### Project vocabulary
 
@@ -365,9 +378,9 @@ key, preserving the source spelling and stable ties.
 The default columns are **ID · Item · Release target · Status · User impact · Who acts next · Next action**.
 `--columns` can also show rank, ledger, release gate, urgency, effort, verification,
 last_checked, reconciliation, readiness, likelihood, onestar, blast, risk_fix and risk_no_fix
-(see "Blast radius and risk columns" and "Marker style" above). Both `likelihood` and `onestar`
-show the band glyph and the word only, such as "🟢 Rare (reviewed)" or "🟡 Watch (mid)", so
-color is never the only cue. `likelihood` shows the `@likelihood:` rating with its `@basis:`.
+(see "Blast radius and risk columns" and "Markers and pictographs" above). Both `likelihood`
+and `onestar` show a circle and the word, such as "Rare (reviewed)" or "Watch (mid)", so color
+is never the only cue. `likelihood` shows the `@likelihood:` rating with its `@basis:`.
 `onestar` shows the band line of the ledger's own `1-Star Risk` cell, leaving out its strip.
 An unrated row reads "Not rated" (or "n/a" when the rating is n/a). Both sort by band.
 (Until 11/21/2026 both also drew a one-line bar with a star. The bars were dropped: the two

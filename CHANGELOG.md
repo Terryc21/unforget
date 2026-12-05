@@ -1,5 +1,18 @@
 # Changelog
 
+### Unreleased: HTML report circles and pictographs
+
+- Every rating level in the HTML report is one circle the page draws, beside the level word:
+  red, blue, yellow or white, never green or orange, and no triangles or diamonds. Likelihood
+  maps red to Certain and Probable, blue to Likely, yellow to Unlikely and white to Rare and
+  Improbable; Uncertain shows the word only. The "proof owed" part of the progress bar is
+  yellow instead of amber. `--marker-style` and `report_marker_style` are retired: still
+  accepted, but ignored.
+- Titles and cells the report shows drop pictographs from ledger text except the stop sign,
+  the warning sign and the check-mark button. Flags and skin tones, which Unicode's
+  pictographic class leaves out, are removed too, with the joiners they leave behind. The raw
+  ledger cells under each row's details keep everything.
+
 ### Unreleased: HTML report, phases 1 to 3
 
 - Phase 1 (d96f032): `|---|` separator lines no longer warn as unread rows; annotations may

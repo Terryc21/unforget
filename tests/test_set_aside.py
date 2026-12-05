@@ -193,24 +193,24 @@ class ReportTests(unittest.TestCase):
                            capture_output=True, text=True, check=True)
             page = out.read_text(encoding="utf-8")
             # Band glyph and word only: no bar (dropped 11/21/2026).
-            self.assertIn('>🟢 Rare (reviewed)</td>', page)
+            self.assertIn('><span class="dot dot-white" aria-hidden="true"></span>Rare (reviewed)</td>', page)
             self.assertIn('>Not rated</td>', page)
             self.assertNotIn('seldom‹', page)
             self.assertNotIn('class="strip"', page)
 
     def test_likelihood_label_values(self):
         import html_report
-        self.assertEqual(html_report.likelihood_label('probable', 'measured'), '🔴 Probable (measured)')
-        self.assertEqual(html_report.likelihood_label('likely', None), '🟡 Likely')
+        self.assertEqual(html_report.likelihood_label('probable', 'measured'), '<span class="dot dot-red" aria-hidden="true"></span>Probable (measured)')
+        self.assertEqual(html_report.likelihood_label('likely', None), '<span class="dot dot-blue" aria-hidden="true"></span>Likely')
         self.assertEqual(html_report.likelihood_label('n/a', None), 'n/a')
         self.assertEqual(html_report.likelihood_label(None, None), 'Not rated')
 
     def test_onestar_column_shows_the_band_line_only(self):
         import html_report
         cell = "`risk‹─────★─────›clear`<br>🟡 Watch (mid)"
-        self.assertEqual(html_report.onestar_label(cell), '🟡 Watch (mid)')
+        self.assertEqual(html_report.onestar_label(cell), '<span class="dot dot-yellow" aria-hidden="true"></span>Watch (mid)')
         self.assertEqual(html_report.onestar_label("`<b>x</b>`<br><i>y</i>"), '&lt;i&gt;y&lt;/i&gt;')
-        self.assertEqual(html_report.onestar_label("⚪ n/a"), '⚪ n/a')
+        self.assertEqual(html_report.onestar_label("⚪ n/a"), 'n/a')
         self.assertEqual(html_report.onestar_label("`risk‹──★──›clear`"), 'Not rated')
         self.assertEqual(html_report.onestar_label(""), 'Not rated')
         with tempfile.TemporaryDirectory() as d:
@@ -220,7 +220,7 @@ class ReportTests(unittest.TestCase):
                             "--view", "all", "--columns", "id,finding,onestar"],
                            capture_output=True, text=True, check=True)
             page = out.read_text(encoding="utf-8")
-            self.assertIn('>🔴 At risk (deep)</td>', page)
+            self.assertIn('><span class="dot dot-red" aria-hidden="true"></span>At risk (deep)</td>', page)
             self.assertNotIn('class="strip"', page)  # raw cells under row details may still quote it
 
     def test_set_aside_blocker_is_never_hidden(self):
