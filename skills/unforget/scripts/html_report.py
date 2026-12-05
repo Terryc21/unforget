@@ -169,12 +169,23 @@ PICTOGRAPH = re.compile(f'{_PICTO_BASE}{_PICTO_TAIL}(?:\u200d{_PICTO_BASE}{_PICT
 ALLOWED_PICTOGRAPHS = {'\U0001F6D1', '\u26A0', '\u2705'}
 
 
+_REMOVED = '\x00'   # marks where a pictograph was removed; never present in ledger text
+
+
 def shown_text(text):
-    """Ledger text as a title or cell shows it: pictographs removed except 🛑, ⚠ and ✅,
-    with the parentheses and doubled spaces a removal leaves behind tidied away."""
-    out = PICTOGRAPH.sub(lambda m: m[0] if m[0].replace('\ufe0f', '') in ALLOWED_PICTOGRAPHS else '', text or '')
-    out = re.sub(r'\(\s*\)', '', out)
-    return re.sub(r'[ \t]{2,}', ' ', out).strip()
+    """Ledger text as a title or cell shows it: pictographs removed except 🛑, ⚠ and ✅.
+
+    Only what a removal leaves behind is tidied: a pair of parentheses that held nothing but
+    removed pictographs, and the spaces on either side of a removal. Text with nothing removed
+    comes back exactly as written, so code such as "save()" or doubled spaces stay as they are
+    (fix 12/05/2026: the first version deleted every empty "()" and every double space)."""
+    text = text or ''
+    out = PICTOGRAPH.sub(lambda m: m[0] if m[0].replace('\ufe0f', '') in ALLOWED_PICTOGRAPHS else _REMOVED, text)
+    if _REMOVED not in out:
+        return text
+    out = re.sub(r'[ \t]*\(\s*(?:\x00\s*)+\)', _REMOVED, out)    # "(ship)" -> one removal mark
+    out = re.sub(r'[ \t]*\x00+[ \t]*', ' ', out)                   # a removal and its spaces -> one space
+    return out.strip()
 
 
 # Blast Radius, Risk: Fix and Risk: No Fix are free text in the ledger ("🟢 Low — one

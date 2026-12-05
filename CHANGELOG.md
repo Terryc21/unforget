@@ -12,6 +12,8 @@
   the warning sign and the check-mark button. Flags and skin tones, which Unicode's
   pictographic class leaves out, are removed too, with the joiners they leave behind. The raw
   ledger cells under each row's details keep everything.
+- Text with no pictographs comes back exactly as written: only the parentheses and spaces an
+  emoji removal leaves behind are tidied (the first version also rewrote `save()` as `save`).
 
 ### Unreleased: HTML report, phases 1 to 3
 

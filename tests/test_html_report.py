@@ -406,6 +406,14 @@ class PictographTests(LedgerHelpers, unittest.TestCase):
                ('\u00a9 2026','\u00a9 2026'),('Item (\U0001F6A2) moved','Item moved'),('\U0001F7E1 HIGH','HIGH'),
                ('Key 1\ufe0f\u20e3 pressed','Key 1 pressed'),('\u25b2 up \u25bd down','up down'),('plain \u2192 text \u2713','plain \u2192 text \u2713')]
         for raw,want in cases:self.assertEqual(h.shown_text(raw),want,repr(raw))
+    def test_text_without_pictographs_comes_back_exactly(self):
+        # Regression (S1 via Table View A3, 12/05/2026): every empty "()" and double space was
+        # rewritten, so "save()" showed as "save". Only what a removal leaves behind is tidied.
+        for raw in ('call modelContext.save() first','f() and g( )','a  b  c','(  )','tabs\tstay'):
+            self.assertEqual(h.shown_text(raw),raw,repr(raw))
+        self.assertEqual(h.shown_text('fn() and (\U0001F6A2)'),'fn() and')
+        self.assertEqual(h.shown_text('Item (\U0001F6A2 \U0001F32B\ufe0f) moved'),'Item moved')
+        self.assertEqual(h.cell_text('Medium: call save() after merge'),'Medium: call save() after merge')
     def test_title_strips_but_details_keep_source(self):
         rows,source,_=self.load('| A1 | NEXT | \U0001F6A2 Ship the \U0001F1FA\U0001F1F8 build \u26a0 now | HIGH | @status:open |')
         args=self.args('--columns','id,finding');h.prepare_presentation(rows)
