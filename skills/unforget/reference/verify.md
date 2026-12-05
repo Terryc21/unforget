@@ -38,10 +38,35 @@ contradictions, tiers, or any other finding. See `reference/commands/verify.md` 
 | **set-aside-unrated** / **set-aside-likelihood**: a set-aside row with no `@likelihood:` token, or rated something other than rare/improbable | warn | a set-aside with no basis, or one whose rating has since been raised |
 | **likelihood-value**: an `@likelihood:` value not on the scale | warn | typos in the rating vocabulary |
 | **basis-value** / **basis-without-likelihood**: an `@basis:` value not on the list, or a basis with no rating | warn | typos, or a basis left behind when a rating was removed |
+| **reach-check-incomplete**: an unfinished row with `**Reachable when:**` and no `**Reach check:**`, or the reverse (`format.md` § Reach checks) | warn | a reach-rare rating nothing can tell has expired |
+| **reach-flipped** (only with `--run-reach-checks`): a row still rated rare, improbable or not rated whose reach check no longer matches its expectation | error | a low rating that expired because the code changed |
+| **reach-check-refused** / **reach-check-failed** (only with `--run-reach-checks`): a check that was not allowed to run, or whose program errored or timed out | error | a check that cannot vouch for the rating it guards |
 | **likelihood-column**: a ledger with the optional `Likelihood` column (`format.md` § Optional column: Likelihood) where a cell does not read exactly as the row's tokens do (`🔴 Probable (measured)`; empty or `Not rated` when there is no token) | warn | a table that tells the reader one rating while every tool acts on another |
 
 **Errors fail the gate; warnings do not.** Warnings are hygiene the user should
 address but that don't block a ship decision.
+
+## Reach checks (`--run-reach-checks`)
+
+A reach-rare row (`format.md` § Reach checks) is rated low only because today's code cannot reach it, and carries a `**Reach check:**` command whose output changes when that stops being true. Plain `verify` runs nothing. With the flag, `verify` runs each unfinished row's command from the project root and compares it with the row's expectation:
+
+```
+python3 scripts/verify_ledger.py --file <UNFORGET.md> --run-reach-checks [--project-root DIR] [--reach-timeout 30]
+```
+
+| State | Means | Finding |
+|---|---|---|
+| `unreachable` | output matches the expectation; the rating stands | none |
+| `reachable` | output no longer matches | `reach-flipped` (error) while the row is still rated `rare`, `improbable` or not rated; none once it has been re-rated higher |
+| `refused` | the command is not allowed; nothing ran | `reach-check-refused` (error) |
+| `failed` | the program errored (grep given a missing path), was not found, or timed out; a `grep`, `rg` or `find` error never reads as "still unreachable". `ls` and `test` are the exception: a missing path is the answer they give, so a typo in their path reads as unreachable for good; run the check once by hand before writing it into the row | `reach-check-failed` (error) |
+| `skipped` | the row is closed | none |
+
+The result gains `project_root`, `reach_checks` (per row: command, expectation, state, exit status, the first 20 lines of output) and `reach_flipped`. A flip clears by re-rating the row on the path it now has (the finding goes away once the rating is above rare) or by rewriting its check. Promoting a re-rated row to 🔴 THIS is the user's decision.
+
+**When to run it:** at each phase gate a row's `Reachable when:` names; after changing code a check reads, in the same turn; and in `promote` (`reference/promotion.md` step 0), which passes the flag when the ledger has any `Reach check:` line. `archive` does not.
+
+**Safety.** The command comes from a markdown file many hands edit (sessions, imports, pull requests), so it is treated as untrusted. It is split with `shlex` and run with no shell; shell syntax (`| ; & < > ( )`, `$` expansions, unquoted globs or `~`) is refused rather than passed through as literal text. Only `grep`, `rg`, `test`, `ls` and `find` run, named bare and resolved on a fixed system `PATH`; `find -exec/-execdir/-ok/-okdir/-delete/-fprint*/-fls` and `rg --pre/--pre-glob/--hostname-bin/-z/--search-zip` are refused. `test`, and `grep`/`rg` with `-q`, print nothing either way, so they are refused unless the row says `expect: exit N`. An argument naming an existing path outside the project root (including through a symlink, or glued to a short option as in `-rf/etc/x`) is refused. The child gets only `PATH` and `LC_ALL`, no stdin, a 30-second timeout, a 1 MiB output cap and a 60-second CPU limit. None of the five programs uses the network. What remains: a check can read any file inside the project, and recursive options can follow symlinks that point outside it. Full threat model: `DESIGN-v2.16-reach-checks.md` § Part 3.
 
 ## Two different questions: `gate_pass` vs `ship_ready` (§6b)
 

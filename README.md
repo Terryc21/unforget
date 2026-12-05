@@ -73,6 +73,25 @@ until it's proven.
 > A row that says "done" because someone *said* so is not the same as a row that says done
 > because it was checked, and only one of them should let you ship.
 
+### When "rare" only means "not yet"
+
+Some bugs are rated rare because nothing in today's code can reach them: no caller yet, a flag
+turned off, a feature not wired up. That rating expires the day someone adds the caller, and
+nobody remembers to look. So a row like that can carry a command that answers "can the code reach
+this yet?":
+
+```
+**Reachable when:** the export screen ships.
+**Reach check:** `grep -rln "ExportWriter" Sources --exclude-dir=Export` expect: no output
+```
+
+`verify --run-reach-checks` runs every such command and fails when a row still rated rare has
+become reachable, so the rating gets revisited when the code changes, not when someone happens
+to notice. The commands come from a markdown file, so they run without a shell and only from a
+short list of read-only programs (`grep`, `rg`, `test`, `ls`, `find`), inside the project, with a
+timeout. Anything else is refused and reported. Plain `verify` runs nothing.
+[How it works →](skills/unforget/reference/verify.md#reach-checks---run-reach-checks)
+
 ---
 
 ## See your ledger your way

@@ -296,6 +296,11 @@ if ! python3 -m unittest discover -s "$TESTS_DIR" -p test_ledger_moves.py; then
   FAILED=1
 fi
 
+if ! python3 -m unittest discover -s "$TESTS_DIR" -p test_reach_checks.py; then
+  echo "FAIL: reach checks (reach_check.py: parsing, refusals, states, or plain verify ran a command)"
+  FAILED=1
+fi
+
 if ! python3 -m unittest discover -s "$TESTS_DIR" -p test_github_surface.py; then
   echo "FAIL: Surface 5 gh command no longer matches ANY deferral label"
   FAILED=1

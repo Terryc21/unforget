@@ -171,6 +171,32 @@ The convention: every Open row whose detail block references specific file paths
 
 **Why this matters:** the convention originated after a 2026-05-12 cleanup pass in an adopting project where two of four "fixes" in a single sitting turned out to be pre-shipped (only the ledger was stale). Ten-second greps at the start of each row would have saved ~50 minutes of redundant code work. The recipe makes that grep a structural part of the row, not a habit the next reader has to remember.
 
+### Reach checks (rows rated low because the code cannot reach them yet)
+
+Some rows are rated `rare` or `improbable` only because today's code cannot reach them: no caller yet, a feature flag off, a phase not wired. Call these **reach-rare**. Their rating expires when the code changes, so they carry two labels, in the row or in its detail bullet (the row wins if both have one):
+
+```
+**Reachable when:** P3 wires the store into the app.
+**Reach check:** `grep -rln "ExampleStore" Sources --exclude-dir=ExampleCore` expect: no output
+```
+
+- **`Reachable when:`** is prose naming the event: a phase gate, a row id, "code gains a caller".
+- **`Reach check:`** is one inline code span holding a read-only command, run from the project's git root, then an optional expectation saying what the output looks like **while the row is still unreachable**:
+
+| Expectation | Still unreachable while | Typical use |
+|---|---|---|
+| `expect: no output` (default when none is written) | the command prints nothing | `grep`, `rg`, `find`: "nothing calls this yet" |
+| `expect: output` | the command prints something | "the flag is still set to false" |
+| `expect: exit N` | the command exits with status N | `test -e <path>`, which prints nothing either way |
+
+**A check must print differently in the two states.** `grep -n -A6 "case .exportFlag"` prints the flag's code whether it returns `false` or `true`, so with `expect: no output` it reads "reachable" from day one. Match the line that changes instead: `grep -rn "exportEnabled = false" Sources` with `expect: output`, or, when the value sits a few lines below the name, `rg -U` with a multi-line pattern and `expect: output`. Run the check once by hand before writing it into the row.
+
+The expectation may run on into prose (`expect: no output while P3 is unwired`); anything after the code span that is not an `expect:` clause, such as `(no output = still unreachable)`, is ignored and the default applies.
+
+**What the command may be.** `verify --run-reach-checks` runs it without a shell, so: one of `grep`, `rg`, `test`, `ls`, `find`; no pipes, redirections, `;`, `&&`, `$` expansions, unquoted globs or `~`; no `find -exec`/`-delete`, no `rg --pre`/`-z`; no path outside the project; and `test`, or `grep`/`rg` with `-q`, only with `expect: exit N`, since they print nothing either way. Anything else is refused and reported (`reference/verify.md` § Reach checks). In a table row, write no `|` (it splits the cell); escape it as `\|` or move the check to the detail bullet.
+
+These are labels, not `@` tokens, because a command needs spaces and quotes. A row with `Reachable when:` and no command (or the reverse) gets a `reach-check-incomplete` warning: a row whose check cannot be written is not reach-rare, so rate it on the path it has.
+
 ### Presets
 
 `unforget init` offers four presets at setup. Each is opinionated and complete; users pick the closest fit, and the skill adapts the table format accordingly.

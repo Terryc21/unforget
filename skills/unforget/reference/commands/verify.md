@@ -13,6 +13,7 @@ Read-only integrity lint (format v2+). Audits the ledger for the decay failures 
 ```
 /unforget verify                      ·  lint the ledger; report findings most-severe first
 /unforget verify --char-budget=600    ·  override the per-cell char budget
+/unforget verify --reach               ·  also run each reach-rare row's **Reach check:** command
 ```
 
 ### Steps
@@ -20,7 +21,8 @@ Read-only integrity lint (format v2+). Audits the ledger for the decay failures 
 1. Run `python3 scripts/verify_ledger.py --file <UNFORGET.md> --dir <ledger-dir>`.
 2. Render the findings: errors first, then warnings; each as `[severity] check ID — message`.
 3. Report the one-line summary (`N errors, M warnings; gate PASSES/FAILS`).
-4. **Report-only by default.** `verify` (no flags) only reports; walk any fix per finding with approval. The one scoped exception is `--fix` for row-length splits (below).
+4. **With `--reach`,** add `--run-reach-checks` to step 1. Render `reach_checks` as one line per row (`ID  state  command`), list `reach_flipped` first with each row's current rating and its `Reachable when:`, and offer to re-rate each flipped row. Re-rating is a proposal; a move to 🔴 THIS is the user's call. Spec and safety rules: `reference/verify.md` § Reach checks.
+5. **Report-only by default.** `verify` (no flags) only reports; walk any fix per finding with approval. The one scoped exception is `--fix` for row-length splits (below).
 
 ### `/unforget verify --fix` (row-length splits only, format v2+, maintenance §2)
 

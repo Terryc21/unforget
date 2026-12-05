@@ -83,6 +83,7 @@ temporary directories; none touches a real ledger, a real memory folder or the n
 | `test_start_accounting.py` | Rows a session starts on its own are recorded and tallied, and `verify` lists parked rows waiting for the user. |
 | `test_row_age.py` | `row_age.py` dates rows from git history, falls back to dates written in the row, and lists rows it can't date instead of guessing. |
 | `test_command_refs.py` | Every reference to the split command spec (`reference/commands/<command>.md`) names a file and heading that exist. |
+| `test_reach_checks.py` | `reach_check.py` and `verify --run-reach-checks` over `fixtures/reach-project/`: every refusal (shell syntax, unlisted programs, `find -exec`/`-delete`, `rg --pre`/`-z`, paths outside the project, symlinks out, `test` or `grep -q` without `expect: exit N`), each state, the timeout, the output cap, the child's minimal environment, that a flip is a finding only while the row is still rated low, and that plain `verify` runs nothing. |
 | `test_github_surface.py` | The GitHub issue survey matches any deferral label, reads only the `origin` remote, and finds the repository from a linked worktree or a submodule. One live check against GitHub runs only with `GH_LIVE=1`. |
 
 ## Not covered

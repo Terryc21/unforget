@@ -1,5 +1,23 @@
 # Changelog
 
+### Unreleased: reach checks
+
+- A row rated rare or improbable only because today's code cannot reach it can carry
+  `**Reachable when:**` (the event) and `**Reach check:**` (a read-only command, then
+  `expect: no output`, `expect: output` or `expect: exit N`), in the row or its detail bullet.
+  `verify_ledger.py --run-reach-checks` runs each unfinished row's check from the project's git
+  root and reports it as `unreachable`, `reachable`, `refused`, `failed` or `skipped`. A row
+  still rated low whose check no longer matches is a `reach-flipped` error; a refused or
+  failed check is an error too, since it cannot vouch for the rating. Re-rating the row clears
+  the finding. `promote` passes the flag when the ledger has any reach check.
+- The commands come from a markdown file, so they run without a shell, only from `grep`, `rg`,
+  `test`, `ls` and `find` on a fixed PATH, with no option that runs or writes, no path outside
+  the project, a minimal environment, a timeout and an output cap. `test`, and `grep`/`rg` with
+  `-q`, print nothing either way, so they need `expect: exit N`. Anything else is refused and
+  reported. Plain `verify` runs nothing; it only warns (`reach-check-incomplete`) when a row has
+  one label without the other. Design and threat model: `DESIGN-v2.16-reach-checks.md`.
+- A reach check's command no longer counts as a file citation for the `stale-recipe` warning.
+
 ### v2.15.1: a Likelihood column, dot-and-word 1-Star Risk, and the GitHub survey in worktrees (2026-11-21) · patch
 
 - The ledger's 1-Star Risk cell is now the colored dot and word only, "🟡 Watch (mid)",

@@ -30,18 +30,29 @@ Checks (§4a):
  13. unidentified-row                              (error: a ledger-shaped row whose id the
                                                    shared grammar can't read; an unfinished
                                                    THIS one still counts in this_open)
+ 14. reach-check-incomplete                        (warn: "Reachable when:" without "Reach check:",
+                                                   or the reverse; runs nothing)
+ 15. reach-flipped / reach-check-refused /         (error, ONLY with --run-reach-checks: a
+     reach-check-failed                             reach-rare row's check no longer matches its
+                                                   expectation, or could not be run; see
+                                                   reach_check.py and DESIGN-v2.16-reach-checks.md)
 
 Findings are returned most-severe first. This command NEVER edits — fixes are the
 user's call (a future `verify --fix` proposes edits with approval).
 
 Usage:
   python3 verify_ledger.py --file <UNFORGET.md> [--dir <ledger-dir>] [--char-budget N] [--char-budget-hard N]
+                           [--run-reach-checks [--project-root DIR] [--reach-timeout SECONDS]]
   python3 verify_ledger.py --help
 
   --dir enables the registry-drift check (the dir holding README.md/.unforget.json).
   --char-budget overrides the soft per-cell character budget (default 400; over this: warn).
   --char-budget-hard overrides the hard per-cell budget (default 4x --char-budget, i.e.
     1600; over this: error, gates archive/promote). See reference/verify.md § 4e.
+  --run-reach-checks runs each unfinished row's `**Reach check:**` command (allow-listed,
+    read-only programs only, no shell) from the project root (git top level unless
+    --project-root) and adds reach_checks and reach_flipped to the output. Without it,
+    nothing is executed. See reference/verify.md § Reach checks.
 
 Output (stdout, JSON):
   {
@@ -59,6 +70,10 @@ Output (stdout, JSON):
     "this_open": ["<row id>", ...],  # the THIS rows behind a false ship_ready (empty when ship_ready)
     "parked_waiting": ["<row id>", ...],  # open rows a session logged (bare @parked): the user has not triaged them
     "set_aside": ["<row id>", ...],       # open rows set aside by likelihood (@parked:likelihood): already decided
+    # only with --run-reach-checks:
+    "project_root": "<dir the checks ran in>",
+    "reach_checks": [{"id", "command", "expect", "state", "exit", "output_head", ...}, ...],
+    "reach_flipped": ["<row id>", ...],   # still rated rare/improbable, but now reachable
     "advisory": "<one-line summary>"
   }
 
@@ -85,6 +100,7 @@ from pathlib import Path
 # Reuse the Phase 1 / Phase 2 helpers (same scripts/ dir).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import parse_status  # noqa: E402
+import reach_check  # noqa: E402
 import registry  # noqa: E402
 import set_aside  # noqa: E402
 
@@ -136,6 +152,9 @@ RECIPE_MARKERS = (
 # parse_status.STATUS_RE does, so the write-time warning and the parser agree on
 # what counts as a token.
 STATUS_TOKEN_RE = re.compile(r"@status:\s*([a-z-]+)")
+# The command after a **Reach check:** label (reach_check.py), dropped before the
+# stale-recipe file-cite test.
+REACH_CHECK_SPAN_RE = re.compile(r"\*\*Reach check:\*\*\s*(`+).+?\1")
 
 # Severity ranking for "most-severe first" ordering.
 SEVERITY_ORDER = {"error": 0, "warn": 1}
@@ -361,7 +380,10 @@ def check_rows(text: str, char_budget: int, char_budget_hard: int | None = None,
         fcell = finding_cell(line)
         is_pointer = "this row is a pointer" in line.lower() or "→ see " in status_cell(line).lower()
         is_closed = parsed.get("completed", False)
-        if not is_pointer and not is_closed and FILE_CITE_RE.search(fcell):
+        # A reach check's command names paths, but it is a check, not a cited premise:
+        # leave it out so adding one never creates a stale-recipe warning.
+        cite_text = REACH_CHECK_SPAN_RE.sub("", fcell)
+        if not is_pointer and not is_closed and FILE_CITE_RE.search(cite_text):
             whole = line.lower()
             if not any(m in whole for m in RECIPE_MARKERS):
                 findings.append({
@@ -544,6 +566,12 @@ def main() -> int:
     parser.add_argument("--char-budget", type=int, default=DEFAULT_CHAR_BUDGET)
     parser.add_argument("--char-budget-hard", type=int, default=None,
                          help="default: 4x --char-budget")
+    parser.add_argument("--run-reach-checks", action="store_true",
+                        help="run each row's **Reach check:** command (read-only allow-list, no shell)")
+    parser.add_argument("--project-root",
+                        help="where reach checks run (default: the ledger's git top level)")
+    parser.add_argument("--reach-timeout", type=float, default=reach_check.DEFAULT_TIMEOUT,
+                        help="seconds per reach check (default 30)")
     args = parser.parse_args()
 
     char_budget_hard = args.char_budget_hard
@@ -567,6 +595,19 @@ def main() -> int:
 
     if args.dir:
         findings += check_registry(Path(args.dir))
+
+    # Reach checks (DESIGN-v2.16). The incomplete-label warning needs nothing run,
+    # so it is always on; executing the commands is opt-in.
+    reach_rows = reach_check.collect(text)
+    findings += reach_check.incomplete_findings(text, reach_rows)
+    reach_results = None
+    project_root = None
+    if args.run_reach_checks:
+        project_root = (Path(args.project_root) if args.project_root
+                        else reach_check.project_root_for(target))
+        reach_results, reach_findings = reach_check.run_all(
+            text, project_root, args.reach_timeout, reach_rows)
+        findings += reach_findings
 
     findings.sort(key=lambda f: (SEVERITY_ORDER.get(f["severity"], 9), f["check"], f["id"]))
     error_count = sum(1 for f in findings if f["severity"] == "error")
@@ -598,6 +639,16 @@ def main() -> int:
         + ("READY" if ship_ready
            else f"BLOCKED — {len(this_open)} THIS row(s): {', '.join(this_open)}")
     )
+    reach_flipped = []
+    if reach_results is not None:
+        reach_flipped = sorted({f["id"] for f in findings if f["check"] == "reach-flipped"})
+        ran = [r for r in reach_results if r.get("state") not in ("skipped",)]
+        trouble = [r["id"] for r in ran if r.get("state") in ("refused", "failed")]
+        advisory += f"; reach checks: {len(ran)} run"
+        advisory += (f", {len(reach_flipped)} rating(s) expired: {', '.join(reach_flipped)}"
+                     if reach_flipped else ", no rating expired")
+        if trouble:
+            advisory += f", {len(trouble)} could not run: {', '.join(trouble)}"
     if parked_waiting:
         advisory += (f"; {len(parked_waiting)} row(s) logged by a session are waiting for "
                      f"you: {', '.join(parked_waiting)}")
@@ -624,6 +675,10 @@ def main() -> int:
         "set_aside": set_aside_ids,
         "advisory": advisory,
     }
+    if reach_results is not None:
+        result["project_root"] = str(project_root) if project_root else None
+        result["reach_checks"] = reach_results
+        result["reach_flipped"] = reach_flipped
     json.dump(result, sys.stdout)
     sys.stdout.write("\n")
     return 0 if gate_pass else 1
