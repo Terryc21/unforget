@@ -1,5 +1,17 @@
 # Changelog
 
+### Unreleased: added columns in annotations
+
+- An annotation may carry an `extra` object of the user's own columns (for example
+  `{"Reviewed": true, "Review date": "2026-12-20"}`): string, number or boolean values. The
+  HTML report shows them after the chosen columns and names them as page-only; search matches
+  them; `--rows-json` carries them as each row's `extra`, with the column order in a new
+  `extra_columns` list. Both are added keys, so the `unforget-rows` format stays version 1.
+- A name that matches anything the ledger records (row fields, page column labels, the input
+  ledgers' own headings, ledger tokens, and the usual words for state and priority) is refused,
+  compared by letters and digits only, so an added column can never act as a second ledger.
+  Added values never change status, target, blocker membership or selection.
+
 ### Unreleased: rows as JSON
 
 - `html_report.py --rows-json FILE` also writes the report's rows as JSON: the table's rows in

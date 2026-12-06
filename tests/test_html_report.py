@@ -692,14 +692,14 @@ class RowsJsonContractTests(LedgerHelpers, unittest.TestCase):
     types pinned here are the contract another tool reads. Adding a key means updating ROW_KEYS
     here and reference/html-report.md "Rows as JSON"; renaming or removing one, or changing a
     value's type, also means raising ROWS_JSON_VERSION."""
-    ENVELOPE=['format','version','generated','criteria','accounting','sources','warnings','rows']
+    ENVELOPE=['format','version','generated','criteria','accounting','sources','warnings','extra_columns','rows']
     ROW_KEYS={'id':str,'ledger':str,'source':str,'line':int,'section':str,'finding':str,'status':str,'target':str,
               'urgency':str,'blocker':bool,'completed':bool,'set_aside':bool,'parked':bool,'parked_reason':(str,type(None)),
               'likelihood':str,'basis':str,'likelihood_text':str,'likelihood_readings':list,'onestar':str,'blast':str,
               'risk_fix':str,'risk_no_fix':str,'integrity_issues':list,'ux':str,'ux_basis':str,'owner':str,'next':str,
               'effort':str,'roi':str,'original':dict,'notes':list,'detail':str,'owner_kind':str,'owner_source':str,
               'owner_basis':str,'verification':str,'verification_owed':bool,'last_checked':str,'check_basis':str,
-              'dependencies':str,'reconciliation':str,'readiness':str,'readiness_basis':str,'rank':int}
+              'dependencies':str,'reconciliation':str,'readiness':str,'readiness_basis':str,'rank':int,'extra':dict}
     LEDGER=('| A1 | THIS | Fix the save | HIGH | @status:open |\n'
             '| A2 | NEXT | Sync redesign step | LOW | @status:in-progress |\n'
             '| A3 | NEXT | Old work | LOW | @status:done-verified @verified:device |\n'
@@ -771,6 +771,91 @@ class RowsJsonContractTests(LedgerHelpers, unittest.TestCase):
         self.assertEqual(run.returncode,0,run.stderr)
         self.assertIsNone(json.loads(run.stdout)['rows_json'])
         self.assertEqual(sorted(p.name for p in Path(self.tmp.name).iterdir()),['UNFORGET.md','r.html'])
+
+
+class ExtraColumnTests(LedgerHelpers, unittest.TestCase):
+    """U2 (Tablesmith, Terry 12/05/2026): an annotation's extra object holds user-added columns.
+    Page-only: a name that matches a ledger field is refused, so an added column can never act as
+    a second ledger, and no extra value changes status, target, blocker or selection."""
+    LEDGER=('| A1 | THIS | Fix the save | HIGH | @status:open |\n'
+            '| A2 | NEXT | Sync step | LOW | @status:open |\n'
+            '| A3 | NEXT | Other step | MEDIUM | @status:open |')
+    NOTES={'UNFORGET.md::A2':{'extra':{'Reviewed':True,'Score':3,'Due':'2026-12-20'}},
+           'UNFORGET.md::A1':{'extra':{'Reviewed':False,'Comment':'approved by QA'}}}
+    def note(self,extra,key='UNFORGET.md::A1'):
+        rows,_,_=self.load(self.LEDGER)
+        return h.annotate(rows,{key:{'extra':extra}}),rows
+    def build(self,*flags,notes=None):
+        import json,subprocess,sys
+        self.path.write_text(HEADER+self.LEDGER)
+        path=Path(self.tmp.name)/'notes.json';path.write_text(json.dumps(self.NOTES if notes is None else notes))
+        out=Path(self.tmp.name)/'r.html';rj=Path(self.tmp.name)/'rows.json'
+        run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),'--rows-json',str(rj),
+                            '--force','--annotations',str(path),*flags],capture_output=True,text=True)
+        return run,out,rj
+    def test_added_columns_follow_the_chosen_ones_in_annotation_order(self):
+        import json,re
+        run,out,rj=self.build()
+        self.assertEqual(run.returncode,0,run.stderr)
+        page=out.read_text()
+        heads=re.findall(r'<button data-col="\d+">([^<]+) ↕</button>',page)
+        self.assertEqual(heads[-4:],['Reviewed','Score','Due','Comment'])
+        self.assertEqual(heads[:-4],[h.COLUMN_LABELS.get(c,c.title()) for c in h.DEFAULT_COLUMNS])
+        self.assertIn('<td data-label="Reviewed" data-value="1">Yes</td>',page)
+        self.assertIn('<td data-label="Reviewed" data-value="0">No</td>',page)
+        self.assertIn('<td data-label="Score" data-value="3">3</td>',page)
+        self.assertIn('<td data-label="Due" data-value="2026-12-20">2026-12-20</td>',page)
+        self.assertIn('<td data-label="Score" data-value=""></td>',page)   # A1 and A3 have no score
+        self.assertIn('never written to the ledger: Reviewed, Score, Due, Comment.',page)
+        doc=json.loads(rj.read_text())
+        self.assertEqual(doc['extra_columns'],['Reviewed','Score','Due','Comment'])
+        extra={r['id']:r['extra'] for r in doc['rows']}
+        self.assertEqual(extra,{'A1':{'Reviewed':False,'Comment':'approved by QA'},
+                                'A2':{'Reviewed':True,'Score':3,'Due':'2026-12-20'},'A3':{}})
+    def test_names_of_ledger_fields_are_refused(self):
+        header=HEADER.replace('Status |','Status | Area |').replace('|---|---|---|---|---|','|---|---|---|---|---|---|')
+        for name in ('Status','status','STATUS','Fix effort','fix_effort','FIX-EFFORT','Risk: No Fix','Likelihood',
+                     'Target','Urgency','Release gate','1-Star Risk','Done','Verified','Priority','Parked','Extra','Area','#'):
+            rows,_,_=self.load('| A1 | THIS | Fix | HIGH | @status:open | x |',header)
+            with self.assertRaises(ValueError,msg=name):h.annotate(rows,{'UNFORGET.md::A1':{'extra':{name:'x'}}})
+    def test_bad_names_and_values_are_refused(self):
+        for extra in ({' Reviewed':True},{'':1},{'Reviewed':None},{'Reviewed':[1]},{'Reviewed':{'a':1}},
+                      {'Reviewed':float('nan')},{'Reviewed':float('inf')}):
+            with self.assertRaises(ValueError,msg=repr(extra)):self.note(extra)
+        with self.assertRaises(ValueError):self.note(['Reviewed'])
+        rows,_,_=self.load(self.LEDGER)
+        with self.assertRaises(ValueError):   # one column, one spelling
+            h.annotate(rows,{'UNFORGET.md::A1':{'extra':{'Reviewed':True}},'UNFORGET.md::A2':{'extra':{'reviewed':True}}})
+    def test_extra_never_changes_the_ledger_reading(self):
+        plain_rows,_,_=self.load(self.LEDGER)
+        columns,rows=self.note({'Reviewed':True,'Sprint':'done'})
+        self.assertEqual(columns,['Reviewed','Sprint'])
+        for a,b in zip(plain_rows,rows):
+            for key in ('status','target','blocker','completed','urgency','set_aside'):self.assertEqual(a[key],b[key])
+        self.assertEqual([r['id'] for r in h.select(rows,self.args())],[r['id'] for r in h.select(plain_rows,self.args())])
+    def test_search_reads_values_not_the_field_name(self):
+        import json
+        run,_,rj=self.build('--query','approved')
+        self.assertEqual(run.returncode,0,run.stderr)
+        self.assertEqual([r['id'] for r in json.loads(rj.read_text())['rows']],['A1'])
+        run,_,rj=self.build('--query','extra')
+        self.assertEqual(json.loads(rj.read_text())['rows'],[])
+        _,out,_=self.build()
+        self.assertNotIn(' extra ',' '.join(__import__('re').findall(r'data-search="([^"]*)"',out.read_text())))
+    def test_refused_annotation_stops_the_build(self):
+        run,out,rj=self.build(notes={'UNFORGET.md::A1':{'extra':{'Status':'done'}}})
+        self.assertNotEqual(run.returncode,0);self.assertIn('names a ledger field',run.stderr)
+        self.assertFalse(out.exists());self.assertFalse(rj.exists())
+    def test_tag_label_and_added_column_cannot_share_a_name(self):
+        run,_,_=self.build('--tag','(Sync)','--tag-label','Reviewed')
+        self.assertNotEqual(run.returncode,0);self.assertIn('tag column',run.stderr)
+    def test_without_extra_nothing_changes(self):
+        import json
+        run,out,rj=self.build(notes={'UNFORGET.md::A1':{'title':'Save fix'}})
+        self.assertEqual(run.returncode,0,run.stderr)
+        self.assertNotIn('class="added"',out.read_text())
+        doc=json.loads(rj.read_text());self.assertEqual(doc['extra_columns'],[])
+        self.assertTrue(all(r['extra']=={} for r in doc['rows']))
 
 
 if __name__=='__main__':unittest.main()

@@ -350,12 +350,14 @@ either is written, so a failed build leaves neither behind. The stdout JSON name
  "accounting": {"read": 9, "outside_scope": 0, "hidden_by_view": 2, "set_aside_hidden": 1, "shown": 6},
  "sources": [{"path": "/project/UNFORGET.md", "ledger": "UNFORGET.md", "sha256": "...", "rows": 9}],
  "warnings": ["..."],
- "rows": [{"id": "A1", "ledger": "UNFORGET.md", "rank": 1, "status": "open", "parked": false}]
+ "extra_columns": ["Reviewed"],
+ "rows": [{"id": "A1", "ledger": "UNFORGET.md", "rank": 1, "status": "open", "parked": false, "extra": {"Reviewed": true}}]
 }
 ```
 
 `criteria`, `accounting`, `sources` and `warnings` are the same values the page and the stdout
-JSON report (the `accounting` above is abridged). Every row carries these keys:
+JSON report (the `accounting` above is abridged). `extra_columns` lists the added columns (see
+"Added columns" below) in the order the page shows them. Every row carries these keys:
 
 | Keys | Type |
 |---|---|
@@ -369,6 +371,7 @@ JSON report (the `accounting` above is abridged). Every row carries these keys:
 | `parked_reason` | string (`likelihood`) or null (bare `@parked`, waiting for the user) |
 | `likelihood_readings`, `integrity_issues`, `notes` | list of strings |
 | `original` | object: the raw ledger cells by column heading, pictographs kept |
+| `extra` | object: the row's added-column values from the annotations file, `{}` when it has none |
 
 A row may also carry `tag` and `tag_rank` (with `--tag`) and any field its annotation set,
 such as `title`, `claimed_status`, `evidence_path` or `as_of`. Text is as the ledger wrote it:
@@ -398,6 +401,37 @@ next actions and user-impact estimates. Keys are `filename.md::ID`:
 
 Allowed impact values: severe, high, moderate, low, indirect, unrated. An estimate
 requires `ux_basis`. Annotations cannot alter status, target or blocker membership.
+
+#### Added columns
+
+An annotation can add columns of the user's own, such as a "Reviewed" tick or a review date,
+in an `extra` object. Keys are the column names; values are a string, a number or `true` /
+`false`. Write a date as a `YYYY-MM-DD` string, which sorts correctly.
+
+```json
+{
+  "UNFORGET.md::A230": {"extra": {"Reviewed": true, "Review date": "2026-12-20", "Score": 3}}
+}
+```
+
+The page shows added columns after the chosen `--columns`, in the order the annotations file
+first uses them, and names them in its notes as page-only. A row without a value shows an empty
+cell. Booleans read Yes or No. The columns sort like the others, numbers by value. `--query`
+and the page's search box match their names and values. `--rows-json` carries them as each
+row's `extra`.
+
+Added columns are page data, never ledger data. The report refuses an added column whose name
+matches anything the ledger records, so one can never stand in for a status, target or rating:
+every row field and page column label (`Status`, `Target`, `Fix effort`, `Release gate`,
+`1-Star Risk` and the rest), every column heading in the input ledgers' own tables, the
+ledger's tokens (`Verified`, `Parked`, `Likelihood`, `Basis`, `Reach check`), and the usual
+words for state and priority (`State`, `Done`, `Complete`, `Closed`, `Resolved`, `Priority`,
+`Severity`, `Blocked`, `Blocking`). Names are compared by their letters and digits alone, so
+`Fix effort`, `fix_effort` and `FIX-EFFORT` are one name, and one column must be spelled the
+same way on every row. A name with leading or trailing spaces, an empty name, and a value that
+is a list, an object, null or not a finite number are refused too. A refused annotation stops
+the build before anything is written. No added value changes a row's status, target, blocker
+membership or whether it is shown.
 
 #### Checked claims (computed reconciliation)
 

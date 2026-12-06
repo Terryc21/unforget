@@ -12,6 +12,7 @@ import datetime as dt
 import hashlib
 import html
 import json
+import math
 import re
 import importlib.util
 from urllib.parse import quote
@@ -367,7 +368,7 @@ def load_vocab(ledger_dir):
 # Internal row fields: never searched (--query and the page search both read public(row)) and
 # never rendered. The parking fields are here so a search for "parked" cannot start matching
 # every row by the field name alone (Astra, ledger-thinning r2, condition C1).
-INTERNAL = {'vocab_key', 'parked', 'parked_reason'}
+INTERNAL = {'vocab_key', 'parked', 'parked_reason', 'extra'}
 
 
 def public(row):
@@ -403,10 +404,25 @@ def rows_document(selected, sources, warnings, args, generated):
     annotations, with what produced them. Each row is public(row) plus its parking state:
     parked is internal to the page only so a search for "parked" cannot match every row, and a
     consumer needs it to tell a parked row from one that can be started (Next N skips parked rows)."""
-    rows = [dict(public(r), parked=bool(r.get('parked')), parked_reason=r.get('parked_reason') or None) for r in selected]
+    rows = [dict(public(r), parked=bool(r.get('parked')), parked_reason=r.get('parked_reason') or None,
+                 extra=dict(r.get('extra') or {})) for r in selected]
     return dict(format=ROWS_JSON_FORMAT, version=ROWS_JSON_VERSION, generated=generated.isoformat(timespec='seconds'),
                 criteria=report_criteria(args), accounting=args.select_info['accounting'],
-                sources=sources, warnings=warnings, rows=rows)
+                sources=sources, warnings=warnings, extra_columns=list(getattr(args, 'extra_columns', None) or []),
+                rows=rows)
+
+
+def search_text(row):
+    """What --query searches: the public row, plus any added-column names and values from an
+    annotation's extra object. The field name "extra" itself is never searched (C1)."""
+    return json.dumps([public(row), row.get('extra') or {}], ensure_ascii=False)
+
+
+def page_search(row):
+    """What the page's search box searches: the same row values, as plain words."""
+    extra = row.get('extra') or {}
+    words = [str(v) for v in public(row).values()] + [f'{k} {v}' for k, v in extra.items()]
+    return ' '.join(' '.join(words).casefold().split())
 
 
 def words_for(row, field, builtin):
@@ -515,7 +531,12 @@ def annotate(rows, annotations):
     keyed = {r['ledger']+'::'+r['id']: r for r in rows}
     allowed = {'ux','ux_basis','owner','owner_kind','owner_source','owner_basis','next','title','notes',
                'verification','verification_owed','last_checked','check_basis','dependencies',
-               'reconciliation','readiness','readiness_basis'} | set(CLAIMS)
+               'reconciliation','readiness','readiness_basis','extra'} | set(CLAIMS)
+    # A user-added column may not carry the name of anything the ledger records, so it can never
+    # act as a second ledger: every row field, every heading in the input ledgers' tables, the
+    # page's column labels, the ledger's @tokens and the usual words for state and priority.
+    reserved = RESERVED_EXTRA | {extra_name(h) for r in rows for h in r['original']}
+    columns = {}
     for key, note in annotations.items():
         if key not in keyed: raise ValueError(f'Annotation does not match an input row: {key}')
         if not isinstance(note, dict) or set(note)-allowed:
@@ -523,10 +544,22 @@ def annotate(rows, annotations):
         for field, value in note.items():
             strings = isinstance(value, list) and all(isinstance(v,str) for v in value)
             if field=='notes': valid = strings
+            elif field=='extra': valid = isinstance(value,dict)
             elif field=='evidence_path': valid = isinstance(value,str) or strings
             elif field=='verification_owed': valid = type(value) is bool
             else: valid = isinstance(value,str)
             if not valid: raise ValueError(f'{key}: invalid annotation type for {field}.')
+        for name, value in (note.get('extra') or {}).items():
+            norm = extra_name(name)
+            if name != name.strip() or not norm:
+                raise ValueError(f'{key}: added column name {name!r} needs a letter or digit and no leading or trailing spaces.')
+            if norm in reserved:
+                raise ValueError(f'{key}: added column {name!r} names a ledger field; added columns are page-only and cannot stand in for the ledger. Choose another name.')
+            if columns.setdefault(norm, name) != name:
+                raise ValueError(f'{key}: added column {name!r} is spelled {columns[norm]!r} elsewhere; use one spelling.')
+            number = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if not (isinstance(value, (str, bool)) or (number and math.isfinite(value))):
+                raise ValueError(f'{key}: added column {name!r} must be a string, number or boolean (write a date as YYYY-MM-DD).')
         if 'claimed_status' in note and note['claimed_status'] not in CLAIMABLE:
             raise ValueError(f"{key}: claimed_status must be one of {', '.join(sorted(CLAIMABLE))}.")
         if note.get('as_of'):
@@ -557,6 +590,13 @@ def annotate(rows, annotations):
             raise ValueError(f'{key}: named person/team needs an owner.')
         # A report cannot dismiss a check owed by the canonical status.
         if row['status']=='done-unverified': row['verification_owed']=True
+    return list(columns.values())   # added-column names, in the order the annotations file first uses them
+
+
+def extra_name(name):
+    """Compare added-column names by letters and digits only: "Fix effort", "fix_effort" and
+    "FIX-EFFORT" are one name."""
+    return re.sub(r'[^0-9a-z]', '', str(name).casefold())
 
 
 # Checkable claims an annotation may carry. check_annotations() tests each one at build
@@ -676,7 +716,7 @@ def select(rows, args):
         if args.urgency and r['urgency'] not in args.urgency: out('urgency'); continue
         if args.ledger and r['ledger'] not in args.ledger: out('ledger'); continue
         if args.section and not any(s.casefold() in r['section'].casefold() for s in args.section): out('section'); continue
-        if args.query and args.query.casefold() not in json.dumps(public(r),ensure_ascii=False).casefold(): out('search'); continue
+        if args.query and args.query.casefold() not in search_text(r).casefold(): out('search'); continue
         if args.status:
             # An explicit --status replaces the view, as it always has.
             if r['status'] not in args.status: out('status'); continue
@@ -927,17 +967,34 @@ def parser():
     return p
 
 
-def render(rows, sources, warnings, args, total_blockers):
-    template=(Path(__file__).resolve().parent.parent/'assets/html-report.html').read_text(encoding='utf-8')
-    labels={'id':'ID','finding':'Item','ux':'User impact','blocker':'Release gate','effort':'Fix effort',
+COLUMN_LABELS = {'id':'ID','finding':'Item','ux':'User impact','blocker':'Release gate','effort':'Fix effort',
             'roi':'Value (ROI)', 'target':'Release target','owner':'Who acts next','next':'Next action','last_checked':'Last checked',
             'verification':'Verification needed','reconciliation':'Needs reconciliation','likelihood':'Likelihood','onestar':'1-Star Risk',
-            'blast':'Blast radius','risk_fix':'Risk: Fix','risk_no_fix':'Risk: No Fix','tag':getattr(args,'tag_label',None) or 'Plan step'}
+            'blast':'Blast radius','risk_fix':'Risk: Fix','risk_no_fix':'Risk: No Fix','tag':'Plan step'}
+# Names an added column (an annotation's extra object) may not use; see annotate(). Compared by
+# extra_name(), so case, spaces and punctuation do not matter.
+RESERVED_EXTRA = {extra_name(n) for n in (
+    *COLUMNS, *SORTS, *COLUMN_LABELS.values(), 'rank', 'title', 'source', 'line', 'section', 'ledger', 'completed',
+    'set_aside', 'set aside', 'parked', 'parked_reason', 'basis', 'likelihood_text', 'likelihood_readings',
+    'integrity_issues', 'notes', 'detail', 'original', 'vocab_key', 'source_link', 'tag_rank', 'extra',
+    'ux_basis', 'owner_kind', 'owner_source', 'owner_basis', 'check_basis', 'dependencies', 'readiness_basis',
+    'verification_owed', 'claimed_status', 'evidence_path', 'as_of',
+    '#', 'check', 'urg', 'est', 'fix effort', 'who acts next', 'assignee', '1-star risk', 'risk: fix', 'risk: no fix',
+    'verification needed', 'last checked', 'verified', 'reach check', 'reachable when',
+    'state', 'done', 'complete', 'closed', 'resolved', 'priority', 'severity', 'blocked', 'blocking')}
+
+
+def render(rows, sources, warnings, args, total_blockers):
+    template=(Path(__file__).resolve().parent.parent/'assets/html-report.html').read_text(encoding='utf-8')
+    labels={**COLUMN_LABELS,'tag':getattr(args,'tag_label',None) or 'Plan step'}
+    extras=getattr(args,'extra_columns',None) or []
     style=getattr(args,'marker_style',None) or 'emoji'
     next_n=next_left=getattr(args,'next',None) or DEFAULT_NEXT
     statuses={'done-unverified':'Awaiting verification','done-verified':'Verified complete','in-progress':'In progress',
               'legacy-complete':'Completed (legacy claim)','open':'Open','blocked':'Blocked','withdrawn':'Withdrawn','unknown':'Needs review'}
     heads=''.join(f'<th scope="col"><button data-col="{n}">{E(labels.get(k,k.title()))} ↕</button></th>' for n,k in enumerate(args.columns))
+    heads+=''.join(f'<th scope="col" class="added" title="Added column from the annotations file; not in the ledger"><button data-col="{n}">{E(name)} ↕</button></th>'
+                   for n,name in enumerate(extras,len(args.columns)))
     body=[]
     source_order = {(r['ledger'], r['line']): n for n, r in enumerate(sorted(rows, key=lambda r: (r['ledger'], r['line'])))}
     for r in rows:
@@ -993,7 +1050,14 @@ def render(rows, sources, warnings, args, total_blockers):
             if col=='onestar':sortvalue=next((str(n) for g,n in ONESTAR_ORDER if g in r.get('onestar','')),'9')
             if isinstance(sortvalue,bool):sortvalue=int(sortvalue)
             vals.append(f'<td data-label="{E(labels.get(col,col.title()),quote=True)}" data-value="{E(str(sortvalue),quote=True)}">{value}</td>')
-        search=' '.join(' '.join(str(v) for v in public(r).values()).casefold().split())
+        for name in extras:
+            # An added column's cell: page-only, never read back as ledger data.
+            raw=(r.get('extra') or {}).get(name)
+            if raw is None: shown,sortvalue='',''
+            elif isinstance(raw,bool): shown,sortvalue=('Yes' if raw else 'No'),int(raw)
+            else: shown,sortvalue=shown_text(str(raw)),raw
+            vals.append(f'<td data-label="{E(name,quote=True)}" data-value="{E(str(sortvalue),quote=True)}">{E(shown)}</td>')
+        search=page_search(r)
         # Each quick filter is independent of presentation wording and never changes the source gate.
         # "Next N": the first N rows, in this report's order, that can be started now.
         # A parked row, bare or with a reason, is never a "start next" suggestion (pickup.md,
@@ -1072,7 +1136,11 @@ def main():
         args.note.append('Levels: each rating shows a circle and its word. Red: Critical, or Certain and Probable. Blue: High, or Likely. Yellow: Medium, or Unlikely. White: Low, or Rare and Improbable. The word gives the level; the circle only repeats it.')
         checks=None
         if args.annotations:
-            annotate(rows,json.loads(args.annotations.read_text(encoding='utf-8')))
+            args.extra_columns=annotate(rows,json.loads(args.annotations.read_text(encoding='utf-8')))
+            if args.tag and extra_name(args.tag_label) in {extra_name(c) for c in args.extra_columns}:
+                raise ValueError(f'An added column is named like the tag column ({args.tag_label!r}); rename one.')
+            if args.extra_columns:
+                args.note.append('Added columns from the annotations file, shown on this page only and never written to the ledger: '+', '.join(args.extra_columns)+'.')
             today=dt.date.today()
             if args.timezone:
                 from zoneinfo import ZoneInfo
