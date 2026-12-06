@@ -1,5 +1,14 @@
 # Changelog
 
+### Unreleased: rows as JSON
+
+- `html_report.py --rows-json FILE` also writes the report's rows as JSON: the table's rows in
+  the table's order, after filters, sorting, the limit and annotations, with the report's
+  criteria, accounting, sources and warnings. The format is versioned (`unforget-rows`,
+  version 1) and held by a contract test, so another tool can draw a ledger's rows without a
+  second ledger parser. Each row also says whether it is parked and why. The stdout JSON adds
+  `rows_json`.
+
 ### Unreleased: views account for every row
 
 - The HTML report prints one line above the table that accounts for every row it read: how

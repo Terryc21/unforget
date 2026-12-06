@@ -375,6 +375,40 @@ def public(row):
     return {k: v for k, v in row.items() if k not in INTERNAL}
 
 
+# --rows-json: the selected rows as data, so another tool can draw them without a second ledger
+# parser (Tablesmith U1, Terry 12/05/2026). The format is a contract: tests/test_html_report.py
+# RowsJsonContractTests pins the envelope and the row keys. Add a key freely; renaming or removing
+# one, or changing a value's type, needs ROWS_JSON_VERSION raised and the reference updated.
+ROWS_JSON_FORMAT = 'unforget-rows'
+ROWS_JSON_VERSION = 1
+CRITERIA_KEYS = ['view','id','exclude_id','status','target','urgency','ledger','section','query','effort','roi',
+                 'limit','blockers_only','include_set_aside','sort','columns','tag','tag_order']
+
+
+def report_criteria(args):
+    """The selection flags in force, as the HTML report records them."""
+    return {k: getattr(args, k) for k in CRITERIA_KEYS if getattr(args, k, None)}
+
+
+def report_time(args):
+    now = dt.datetime.now().astimezone()
+    if getattr(args, 'timezone', None):
+        from zoneinfo import ZoneInfo
+        now = now.astimezone(ZoneInfo(args.timezone))
+    return now
+
+
+def rows_document(selected, sources, warnings, args, generated):
+    """The --rows-json document: the report's rows in report order, after filters, sorting and
+    annotations, with what produced them. Each row is public(row) plus its parking state:
+    parked is internal to the page only so a search for "parked" cannot match every row, and a
+    consumer needs it to tell a parked row from one that can be started (Next N skips parked rows)."""
+    rows = [dict(public(r), parked=bool(r.get('parked')), parked_reason=r.get('parked_reason') or None) for r in selected]
+    return dict(format=ROWS_JSON_FORMAT, version=ROWS_JSON_VERSION, generated=generated.isoformat(timespec='seconds'),
+                criteria=report_criteria(args), accounting=args.select_info['accounting'],
+                sources=sources, warnings=warnings, rows=rows)
+
+
 def words_for(row, field, builtin):
     # vocab_key, not source: callers may rewrite source (e.g. to a relative path).
     custom = VOCAB.get(row.get('vocab_key') or row.get('source', ''), {}).get(field + '_words')
@@ -888,7 +922,8 @@ def parser():
     p.add_argument('--timezone',help='IANA timezone for generation time, e.g. America/Denver.')
     p.add_argument('--scope-note',default='Only the explicitly listed source ledgers were read.')
     p.add_argument('--note',action='append',default=[])
-    p.add_argument('--force',action='store_true',help='Replace an existing HTML output when explicitly requested.')
+    p.add_argument('--rows-json',type=Path,metavar='FILE',help='Also write the report\'s rows (after filters, sorting and annotations, in report order) as JSON to FILE; see reference/html-report.md "Rows as JSON".')
+    p.add_argument('--force',action='store_true',help='Replace an existing HTML or --rows-json output when explicitly requested.')
     return p
 
 
@@ -970,12 +1005,9 @@ def render(rows, sources, warnings, args, total_blockers):
                'verification':r['verification_owed'],'reconciliation':bool(r['reconciliation']),'next':is_next}
         attrs=' '.join(f'data-{k}="{str(v).lower()}"' for k,v in flags.items())
         body.append(f'<tr data-source-order="{source_order[(r["ledger"], r["line"])]}" data-rank="{r["rank"]}" data-blocker="{str(r["blocker"]).lower()}" data-status="{E(r["status"])}" data-ledger="{E(r["ledger"])}" data-search="{E(search,quote=True)}" {attrs}>'+''.join(vals)+'</tr>')
-    criteria={k:getattr(args,k) for k in ['view','id','exclude_id','status','target','urgency','ledger','section','query','effort','roi','limit','blockers_only','include_set_aside','sort','columns','tag','tag_order'] if getattr(args,k,None)}
+    criteria=report_criteria(args)
     options=lambda key: '<option value="">All</option>'+''.join(f'<option value="{E(v,quote=True)}">{E(statuses.get(v,v) if key=="status" else v)}</option>' for v in sorted({str(r[key]) for r in rows}))
-    now=dt.datetime.now().astimezone()
-    if getattr(args,'timezone',None):
-        from zoneinfo import ZoneInfo
-        now=now.astimezone(ZoneInfo(args.timezone))
+    now=getattr(args,'generated',None) or report_time(args)
     data={'TITLE':E(args.title),'DATE':E(now.isoformat(timespec='seconds')),
           'HAS_BLOCKERS':str(total_blockers>0).lower(),'COUNT':str(len(rows)),'BLOCKERS':str(sum(r['blocker'] for r in rows)),'TOTAL_BLOCKERS':str(total_blockers),
           'UNFINISHED':str(sum(not r['completed'] for r in rows)),
@@ -1021,6 +1053,11 @@ def main():
         if output.suffix.lower() not in ('.html','.htm'):raise ValueError('Output must be an HTML file.')
         if output in paths or output==getattr(args.annotations,'resolve',lambda:None)():raise ValueError('Output cannot replace an input.')
         if output.exists() and not args.force:raise ValueError('Output exists; use a new filename or --force for an authorized replacement.')
+        rows_json=args.rows_json.resolve() if args.rows_json else None
+        if rows_json:
+            if rows_json.suffix.lower()!='.json':raise ValueError('--rows-json must be a .json file.')
+            if rows_json in paths or rows_json==output or rows_json==getattr(args.annotations,'resolve',lambda:None)():raise ValueError('--rows-json cannot replace an input or the HTML output.')
+            if rows_json.exists() and not args.force:raise ValueError('--rows-json file exists; use a new filename or --force for an authorized replacement.')
         rows,sources,warnings=[],[],[]
         for path in paths:
             r,s,w=read_ledger(path);rows+=r;sources.append(s);warnings+=w
@@ -1072,10 +1109,15 @@ def main():
         args.others=other_ledgers(paths)
         args.ledger_names=[p.name for p in paths]
         selected=select(rows,args)
+        args.generated=report_time(args)
         report=render(selected,sources,warnings,args,sum(r['blocker'] for r in rows))
         warnings=warnings+selection_notes(args)   # still reported to the caller on stdout
+        # Both documents are built before either is written, so a row that cannot be written as
+        # JSON stops the build before the HTML lands.
+        rows_text=json.dumps(rows_document(selected,sources,warnings,args,args.generated),ensure_ascii=False,indent=1)+'\n' if rows_json else None
         output.parent.mkdir(parents=True,exist_ok=True);output.write_text(report,encoding='utf-8')
-        print(json.dumps(dict(output=str(output),rows=len(selected),matched=args.select_info['matched'],unclassified=args.select_info['unclassified'],set_aside_hidden=args.select_info['set_aside_hidden'],accounting=args.select_info['accounting'],blockers_in_report=sum(r['blocker'] for r in selected),blockers_in_inputs=sum(r['blocker'] for r in rows),annotation_checks=checks,marker_style=args.marker_style,other_ledgers=[{k:o[k] for k in ('path','registered','unfinished','blockers','problem')} for o in args.others],warnings=warnings)))
+        if rows_json:rows_json.parent.mkdir(parents=True,exist_ok=True);rows_json.write_text(rows_text,encoding='utf-8')
+        print(json.dumps(dict(output=str(output),rows_json=str(rows_json) if rows_json else None,rows=len(selected),matched=args.select_info['matched'],unclassified=args.select_info['unclassified'],set_aside_hidden=args.select_info['set_aside_hidden'],accounting=args.select_info['accounting'],blockers_in_report=sum(r['blocker'] for r in selected),blockers_in_inputs=sum(r['blocker'] for r in rows),annotation_checks=checks,marker_style=args.marker_style,other_ledgers=[{k:o[k] for k in ('path','registered','unfinished','blockers','problem')} for o in args.others],warnings=warnings)))
     except (ValueError,OSError,TypeError,KeyError) as e:p.error(str(e))
 
 if __name__=='__main__':main()

@@ -331,6 +331,51 @@ raw cells under row details, path/line citations, generation time and source has
 It has no external assets, scripts or network calls and no completion checkboxes
 that could be confused with real ledger status.
 
+### Rows as JSON
+
+`--rows-json FILE` also writes the report's rows as data, for a tool that draws its own table
+from a ledger without parsing the ledger itself. The rows are exactly the table's rows, in the
+table's order, after every filter, the sort, the limit and any annotations. The HTML report is
+still written. `FILE` must end in `.json`; it cannot be an input ledger or the annotations
+file, and an existing file is replaced only with `--force`. Both documents are built before
+either is written, so a failed build leaves neither behind. The stdout JSON names the file as
+`rows_json` (null without the option).
+
+```json
+{
+ "format": "unforget-rows",
+ "version": 1,
+ "generated": "2026-12-06T09:14:02-07:00",
+ "criteria": {"view": "unfinished", "sort": ["blocker", "urgency", "ux"], "columns": ["id", "finding"]},
+ "accounting": {"read": 9, "outside_scope": 0, "hidden_by_view": 2, "set_aside_hidden": 1, "shown": 6},
+ "sources": [{"path": "/project/UNFORGET.md", "ledger": "UNFORGET.md", "sha256": "...", "rows": 9}],
+ "warnings": ["..."],
+ "rows": [{"id": "A1", "ledger": "UNFORGET.md", "rank": 1, "status": "open", "parked": false}]
+}
+```
+
+`criteria`, `accounting`, `sources` and `warnings` are the same values the page and the stdout
+JSON report (the `accounting` above is abridged). Every row carries these keys:
+
+| Keys | Type |
+|---|---|
+| `id`, `ledger`, `source`, `section`, `finding`, `status`, `target`, `urgency` | string |
+| `likelihood`, `basis`, `likelihood_text`, `onestar`, `blast`, `risk_fix`, `risk_no_fix` | string |
+| `ux`, `ux_basis`, `owner`, `owner_kind`, `owner_source`, `owner_basis`, `next` | string |
+| `effort`, `roi`, `verification`, `last_checked`, `check_basis`, `dependencies` | string |
+| `reconciliation`, `readiness`, `readiness_basis`, `detail` | string |
+| `line`, `rank` | integer (`rank` is the row's place in the report, from 1) |
+| `blocker`, `completed`, `set_aside`, `parked`, `verification_owed` | boolean |
+| `parked_reason` | string (`likelihood`) or null (bare `@parked`, waiting for the user) |
+| `likelihood_readings`, `integrity_issues`, `notes` | list of strings |
+| `original` | object: the raw ledger cells by column heading, pictographs kept |
+
+A row may also carry `tag` and `tag_rank` (with `--tag`) and any field its annotation set,
+such as `title`, `claimed_status`, `evidence_path` or `as_of`. Text is as the ledger wrote it:
+the pictograph filter applies only to what the page shows. Within version 1, keys are only
+added; renaming or removing a key, or changing a value's type, raises `version`. The test
+`RowsJsonContractTests` in `tests/test_html_report.py` holds the format to this list.
+
 ### Optional presentation annotations
 
 Use `--annotations /workspace/work/report-notes.json` for concise titles, actors,

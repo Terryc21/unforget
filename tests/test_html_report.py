@@ -687,4 +687,90 @@ class AccountingTests(LedgerHelpers, unittest.TestCase):
         self.assertEqual(data['accounting']['read'],8)
 
 
+class RowsJsonContractTests(LedgerHelpers, unittest.TestCase):
+    """U1 (Tablesmith, Terry 12/05/2026): --rows-json writes the report's rows as data. The keys and
+    types pinned here are the contract another tool reads. Adding a key means updating ROW_KEYS
+    here and reference/html-report.md "Rows as JSON"; renaming or removing one, or changing a
+    value's type, also means raising ROWS_JSON_VERSION."""
+    ENVELOPE=['format','version','generated','criteria','accounting','sources','warnings','rows']
+    ROW_KEYS={'id':str,'ledger':str,'source':str,'line':int,'section':str,'finding':str,'status':str,'target':str,
+              'urgency':str,'blocker':bool,'completed':bool,'set_aside':bool,'parked':bool,'parked_reason':(str,type(None)),
+              'likelihood':str,'basis':str,'likelihood_text':str,'likelihood_readings':list,'onestar':str,'blast':str,
+              'risk_fix':str,'risk_no_fix':str,'integrity_issues':list,'ux':str,'ux_basis':str,'owner':str,'next':str,
+              'effort':str,'roi':str,'original':dict,'notes':list,'detail':str,'owner_kind':str,'owner_source':str,
+              'owner_basis':str,'verification':str,'verification_owed':bool,'last_checked':str,'check_basis':str,
+              'dependencies':str,'reconciliation':str,'readiness':str,'readiness_basis':str,'rank':int}
+    LEDGER=('| A1 | THIS | Fix the save | HIGH | @status:open |\n'
+            '| A2 | NEXT | Sync redesign step | LOW | @status:in-progress |\n'
+            '| A3 | NEXT | Old work | LOW | @status:done-verified @verified:device |\n'
+            '| A4 | LATER | Waiting for you | MEDIUM | @status:open @parked |\n'
+            '| A5 | LATER | Unlikely edge | LOW | @status:open @likelihood:rare @parked:likelihood |')
+    def run_report(self,*flags,rows_json='rows.json',ok=True):
+        import json,subprocess,sys
+        if not self.path.exists():self.path.write_text(HEADER+self.LEDGER)
+        out=Path(self.tmp.name)/'r.html';target=Path(self.tmp.name)/rows_json
+        run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),'--force',
+                            '--rows-json',str(target),*flags],capture_output=True,text=True)
+        if not ok:return run,target
+        self.assertEqual(run.returncode,0,run.stderr)
+        return json.loads(run.stdout),json.loads(target.read_text(encoding='utf-8')),out.read_text(encoding='utf-8')
+    def test_envelope_and_row_keys_are_the_contract(self):
+        stdout,doc,_=self.run_report('--view','all','--include-set-aside')
+        self.assertEqual(list(doc),self.ENVELOPE)
+        self.assertEqual((doc['format'],doc['version']),('unforget-rows',1))
+        h.dt.datetime.fromisoformat(doc['generated'])
+        self.assertEqual(len(doc['rows']),5)
+        for row in doc['rows']:
+            self.assertEqual(set(row),set(self.ROW_KEYS),row['id'])
+            for key,kind in self.ROW_KEYS.items():self.assertIsInstance(row[key],kind,f"{row['id']}.{key}")
+        self.assertEqual(stdout['rows_json'],str((Path(self.tmp.name)/'rows.json').resolve()))
+    def test_rows_are_the_tables_rows_in_report_order(self):
+        import re
+        for flags in (['--sort','urgency'],['--view','all','--sort','id','--limit','2'],['--query','sync']):
+            _,doc,page=self.run_report(*flags)
+            table=re.findall(r'<td data-label="ID" data-value="([^"]+)"',page)
+            self.assertTrue(table,flags)
+            self.assertEqual([r['id'] for r in doc['rows']],table,flags)
+            self.assertEqual([r['rank'] for r in doc['rows']],list(range(1,len(table)+1)))
+    def test_selection_annotations_and_accounting_carried(self):
+        import json
+        notes=Path(self.tmp.name)/'notes.json'
+        notes.write_text(json.dumps({'UNFORGET.md::A1':{'title':'Save fix','ux':'severe','ux_basis':'Data loss.'}}))
+        stdout,doc,_=self.run_report('--target','THIS','--annotations',str(notes))
+        self.assertEqual([r['id'] for r in doc['rows']],['A1'])
+        self.assertEqual((doc['rows'][0]['title'],doc['rows'][0]['ux']),('Save fix','severe'))
+        self.assertEqual(doc['accounting'],stdout['accounting'])
+        self.assertEqual(doc['criteria']['target'],['THIS'])
+        self.assertEqual(doc['sources'][0]['ledger'],'UNFORGET.md')
+    def test_parking_state_is_data_but_internal_keys_stay_out(self):
+        _,doc,_=self.run_report('--view','all','--include-set-aside')
+        rows={r['id']:r for r in doc['rows']}
+        self.assertEqual((rows['A4']['parked'],rows['A4']['parked_reason']),(True,None))
+        self.assertEqual((rows['A5']['parked'],rows['A5']['parked_reason'],rows['A5']['set_aside']),(True,'likelihood',True))
+        self.assertEqual((rows['A1']['parked'],rows['A1']['parked_reason']),(False,None))
+        for row in doc['rows']:self.assertNotIn('vocab_key',row)
+        _,default,_=self.run_report()   # the default view still sets A5 aside: it is not in the rows
+        self.assertNotIn('A5',[r['id'] for r in default['rows']])
+    def test_refusals_leave_existing_files_alone(self):
+        import json,subprocess,sys
+        run,_=self.run_report(rows_json='rows.txt',ok=False)
+        self.assertNotEqual(run.returncode,0);self.assertIn('.json',run.stderr)
+        notes=Path(self.tmp.name)/'notes.json';notes.write_text('{}')
+        run,_=self.run_report('--annotations',str(notes),rows_json='notes.json',ok=False)
+        self.assertNotEqual(run.returncode,0);self.assertEqual(notes.read_text(),'{}')
+        kept=Path(self.tmp.name)/'kept.json';kept.write_text('old')
+        out=Path(self.tmp.name)/'fresh.html'
+        run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),'--rows-json',str(kept)],
+                           capture_output=True,text=True)
+        self.assertNotEqual(run.returncode,0);self.assertEqual(kept.read_text(),'old');self.assertFalse(out.exists())
+    def test_without_the_option_nothing_extra_is_written(self):
+        import json,subprocess,sys
+        self.path.write_text(HEADER+self.LEDGER)
+        out=Path(self.tmp.name)/'r.html'
+        run=subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out)],capture_output=True,text=True)
+        self.assertEqual(run.returncode,0,run.stderr)
+        self.assertIsNone(json.loads(run.stdout)['rows_json'])
+        self.assertEqual(sorted(p.name for p in Path(self.tmp.name).iterdir()),['UNFORGET.md','r.html'])
+
+
 if __name__=='__main__':unittest.main()
