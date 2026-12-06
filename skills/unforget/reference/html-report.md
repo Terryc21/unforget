@@ -218,8 +218,9 @@ aside by likelihood; `--effort` and `--roi`; the limit. Whatever is left is show
 add up to the rows read, but a count is not a census of every filter: a large set-aside row in
 a `--effort trivial` report is counted as set aside, and `--include-set-aside` alone will not
 show it, because the effort filter still applies; likewise a finished large row is counted as
-hidden by the view, and `--view all` alone will not show it. When effort, ROI or a limit is in
-force, the line adds "other filters still apply" to its reveal advice. Shown rows
+hidden by the view, and `--view all` alone will not show it; nor will it show an unfinished
+row set aside by likelihood, which then needs `--include-set-aside` too. So the reveal advice
+always says that set-aside rules, other filters and the limit still apply. Shown rows
 that are parked and waiting for you are named as part of "Shown", not added to the sum. "Rows
 read" means the rows this report's reader parsed from the named inputs; `list` reads through a
 different parser and can count a few more on some ledgers. The search box, dropdowns and quick

@@ -648,11 +648,29 @@ class AccountingTests(LedgerHelpers, unittest.TestCase):
     def test_c2_view_advice_is_qualified_when_a_later_filter_applies(self):
         data,_=self.report('--effort','trivial','--progress')
         line=next(w for w in data['warnings'] if w.startswith('Read'))
-        self.assertIn('show them with --view all, and other filters still apply',line)
+        self.assertIn('show them with --view all; set-aside rules, other filters and the limit still apply',line)
         revealed,_=self.report('--effort','trivial','--view','all')
         self.assertEqual(revealed['rows'],1)     # why the qualifier is needed: D1 stays out under --effort trivial
-        plain,_=self.report()
-        self.assertIn('(show them with --view all).',next(w for w in plain['warnings'] if w.startswith('Read')))
+        plain,_=self.report()   # qualified even with no later flag: set-aside rules always still apply
+        self.assertIn('set-aside rules, other filters and the limit still apply',next(w for w in plain['warnings'] if w.startswith('Read')))
+    def test_c2_completed_view_advice_with_a_likelihood_parked_row(self):
+        # Astra, ledger-thinning-build r2 (DONE-PARKED): --view all alone does not reveal an unfinished
+        # likelihood-parked row, so the completed view's advice must not promise that it does.
+        import json,subprocess,sys
+        self.path.write_text(HEADER_RATED+'| D1 | NEXT | Done item | LOW | Good | Small | @status:done-verified @verified:device |\n'
+                             '| P1 | NEXT | Parked item | LOW | Good | Small | @status:open @likelihood:rare @parked:likelihood |\n')
+        def run(*flags):
+            out=Path(self.tmp.name)/('dp%d.html'%len(flags))
+            if out.exists():out.unlink()
+            d=json.loads(subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),*flags],
+                                        capture_output=True,text=True,check=True).stdout)
+            return d,next(w for w in d['warnings'] if w.startswith('Read')),re.findall(r'data-source-order[^>]*>.*?>(D1|P1)<',out.read_text(),re.S)
+        d,line,ids=run('--view','completed')
+        self.assertIn('Hidden by the view: 1 unfinished (show them with --view all; set-aside rules',line);self.assertEqual(ids,['D1'])
+        d,line,ids=run('--view','all')
+        self.assertIn('Set aside by likelihood: 1',line);self.assertEqual(ids,['D1'])      # the advice alone does not reveal P1
+        d,line,ids=run('--view','all','--include-set-aside')
+        self.assertEqual(sorted(ids),['D1','P1'])
     def test_c2_progress_basis_only_when_rows_differ_and_never_claims_rows_it_does_not_count(self):
         _,page=self.report('--effort','trivial','--progress')
         self.assertIn('of 1 row',page);self.assertNotIn('Its rows differ',page)       # same row as the table

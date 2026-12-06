@@ -702,11 +702,12 @@ def accounting_line(args, ledgers):
     if a['outside_scope']:
         by = ', '.join(f"{FILTER_WORDS.get(k, k)} {n}" for k, n in a['outside_by_filter'].items())
         parts.append(f"Outside this report's filters: {a['outside_scope']} ({by}).")
-    # A later rule (effort, ROI, the limit) can still exclude a row this group would reveal,
-    # so the advice says so whenever one applies (Astra, ledger-thinning-build r1, C2).
-    later = ', and other filters still apply' if (args.effort or args.roi or args.limit) else ''
+    # Later rules (set aside by likelihood, effort, ROI, the limit) can still exclude a row this
+    # group would reveal, so the advice always says so rather than listing only the flags in force
+    # (Astra, ledger-thinning-build r1 and r2, C2).
     if a['hidden_by_view']:
-        parts.append(f"Hidden by the view: {a['hidden_by_view']} {a['view_hides']} (show them with --view all{later}).")
+        parts.append(f"Hidden by the view: {a['hidden_by_view']} {a['view_hides']} (show them with --view all; "
+                     "set-aside rules, other filters and the limit still apply).")
     if a['set_aside_hidden']:
         hidden = args.select_info['set_aside_hidden']
         kinds = ', '.join(f'{k} {n}' for k, n in sorted(hidden.items()))
