@@ -633,7 +633,33 @@ class AccountingTests(LedgerHelpers, unittest.TestCase):
         subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),'--progress','--limit','1',
                         '--status','open'],capture_output=True,text=True,check=True)
         page=out.read_text()
-        self.assertIn('it ignores --status',page);self.assertIn('it ignores --limit',page);self.assertIn('it leaves out 1 withdrawn row',page)
+        self.assertIn('the bar counts every row this report',page);self.assertIn('before --status and --limit',page)
+        self.assertIn('leaves out withdrawn rows',page)
+    # Astra, ledger-thinning-build r1, C2: her saved fixture, a finished Large row and an open Trivial one.
+    DONE_LARGE=('| D1 | NEXT | Completed large item | LOW | Good | Large | @status:done-verified @verified:device |\n'
+                '| D2 | NEXT | Open trivial item | LOW | Good | Trivial | @status:open |\n')
+    def report(self,*flags):
+        import json,subprocess,sys
+        self.path.write_text(HEADER_RATED+self.DONE_LARGE);out=Path(self.tmp.name)/('r%d.html'%len(flags))
+        if out.exists():out.unlink()
+        data=json.loads(subprocess.run([sys.executable,str(SCRIPT),'--file',str(self.path),'--output',str(out),*flags],
+                                       capture_output=True,text=True,check=True).stdout)
+        return data,out.read_text()
+    def test_c2_view_advice_is_qualified_when_a_later_filter_applies(self):
+        data,_=self.report('--effort','trivial','--progress')
+        line=next(w for w in data['warnings'] if w.startswith('Read'))
+        self.assertIn('show them with --view all, and other filters still apply',line)
+        revealed,_=self.report('--effort','trivial','--view','all')
+        self.assertEqual(revealed['rows'],1)     # why the qualifier is needed: D1 stays out under --effort trivial
+        plain,_=self.report()
+        self.assertIn('(show them with --view all).',next(w for w in plain['warnings'] if w.startswith('Read')))
+    def test_c2_progress_basis_only_when_rows_differ_and_never_claims_rows_it_does_not_count(self):
+        _,page=self.report('--effort','trivial','--progress')
+        self.assertIn('of 1 row',page);self.assertNotIn('Its rows differ',page)       # same row as the table
+        self.assertNotIn('includes the finished and set-aside rows',page)
+        _,page=self.report('--view','completed','--progress')
+        self.assertIn('of 2 rows',page);self.assertIn('Its rows differ from the table',page)
+        self.assertNotIn('includes the finished and set-aside rows',page)
     def test_json_keeps_keys_and_adds_accounting(self):
         import json,subprocess,sys
         self.path.write_text(HEADER_RATED+self.ROWS);out=Path(self.tmp.name)/'j.html'

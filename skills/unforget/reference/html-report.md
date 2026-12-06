@@ -217,7 +217,9 @@ the attribute filters (`--id`, `--exclude-id`, `--blockers-only`, `--target`, `-
 aside by likelihood; `--effort` and `--roi`; the limit. Whatever is left is shown. So the groups
 add up to the rows read, but a count is not a census of every filter: a large set-aside row in
 a `--effort trivial` report is counted as set aside, and `--include-set-aside` alone will not
-show it, because the effort filter still applies. The line says so when it matters. Shown rows
+show it, because the effort filter still applies; likewise a finished large row is counted as
+hidden by the view, and `--view all` alone will not show it. When effort, ROI or a limit is in
+force, the line adds "other filters still apply" to its reveal advice. Shown rows
 that are parked and waiting for you are named as part of "Shown", not added to the sum. "Rows
 read" means the rows this report's reader parsed from the named inputs; `list` reads through a
 different parser and can count a few more on some ledgers. The search box, dropdowns and quick
@@ -230,9 +232,9 @@ Done counts in full, done-unverified counts half ("proof owed"), withdrawn rows 
 and each row is weighted by its fix effort (trivial 0.5, small 1, medium 3, large 8, unrated
 1). The bar and its key use color, an icon and a word for each part, and the page says the
 weights are effort words, not hours. A filtered table can show only unfinished rows while
-the bar still counts what is done. When the bar's rows differ from the table's, its key says
-how: it includes the finished and set-aside rows the table hides, it ignores `--status` or
-`--limit`, or it leaves out withdrawn rows.
+the bar still counts what is done. When the bar counts different rows from the table, its key
+says so and states the bar's basis: every row the report's filters allow, in any status and
+including set-aside rows, before `--status` and `--limit`, with withdrawn rows left out.
 
 ```sh
 python3 scripts/html_report.py --file /project/Documentation/Ledgers/UNFORGET.md \

@@ -702,8 +702,11 @@ def accounting_line(args, ledgers):
     if a['outside_scope']:
         by = ', '.join(f"{FILTER_WORDS.get(k, k)} {n}" for k, n in a['outside_by_filter'].items())
         parts.append(f"Outside this report's filters: {a['outside_scope']} ({by}).")
+    # A later rule (effort, ROI, the limit) can still exclude a row this group would reveal,
+    # so the advice says so whenever one applies (Astra, ledger-thinning-build r1, C2).
+    later = ', and other filters still apply' if (args.effort or args.roi or args.limit) else ''
     if a['hidden_by_view']:
-        parts.append(f"Hidden by the view: {a['hidden_by_view']} {a['view_hides']} (show them with --view all).")
+        parts.append(f"Hidden by the view: {a['hidden_by_view']} {a['view_hides']} (show them with --view all{later}).")
     if a['set_aside_hidden']:
         hidden = args.select_info['set_aside_hidden']
         kinds = ', '.join(f'{k} {n}' for k, n in sorted(hidden.items()))
@@ -1048,17 +1051,16 @@ def main():
             scope=copy.copy(args);scope.view='all';scope.status=None;scope.limit=None;scope.include_set_aside=True
             label=args.query or (', '.join(args.section) if args.section else args.title)
             scoped=select(rows,scope)
-            # Say how the bar's rows differ from the table's, where they do (Astra r2, condition C2):
-            # it is not the table's denominator.
-            differ=[]
-            table=copy.copy(args);select(rows,table);acct=table.select_info['accounting']
-            if acct['hidden_by_view'] or acct['set_aside_hidden']:
-                differ.append('it includes the finished and set-aside rows the table hides')
-            if args.status: differ.append('it ignores --status')
-            if args.limit: differ.append('it ignores --limit')
-            withdrawn=sum(r['status']=='withdrawn' for r in scoped)
-            if withdrawn: differ.append(f'it leaves out {withdrawn} withdrawn row'+('' if withdrawn==1 else 's'))
-            basis=('Unlike the table, '+', '.join(differ)+'.') if differ else ''
+            # When the bar's rows are not the table's rows, state the bar's basis directly. It is
+            # not inferred from the table's exclusion counts, which are taken before the effort and
+            # ROI filters and so cannot say which rows the bar counts (Astra, ledger-thinning-build
+            # r1, C2). Selection and the bar's numbers are unchanged.
+            key=lambda r:(r['ledger'],r['id'])
+            table=copy.copy(args);table_ids={key(r) for r in select(rows,table)}
+            bar_ids={key(r) for r in scoped if r['status']!='withdrawn'}
+            basis=('Its rows differ from the table\'s: the bar counts every row this report\'s filters allow, '
+                   'in any status and including set-aside rows, before --status and --limit, and leaves out '
+                   'withdrawn rows.') if bar_ids!=table_ids else ''
             args.progress_html=progress_html(scoped,label,basis=basis)
             if tags:
                 # One bar per plan step, in plan order: how far each step has got.
