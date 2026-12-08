@@ -469,7 +469,8 @@ some rows, renaming or reordering the core columns, and splitting UNFORGET.md in
 - [**bug-echo**](https://github.com/Terryc21/bug-echo): find the same bug elsewhere after a fix
 - [**bug-prospector**](https://github.com/Terryc21/bug-prospector): hunt for bugs before a release
 - [**workflow-audit**](https://github.com/Terryc21/workflow-audit): trace SwiftUI behaviour
-- [**radar-suite**](https://github.com/Terryc21/radar-suite): six skills tracing user paths
+- [**time-bomb**](https://github.com/Terryc21/time-bomb): Swift code that crashes on aged data
+- [**ui-enhancer**](https://github.com/Terryc21/ui-enhancer): screen-by-screen SwiftUI review
 - [**prompter**](https://github.com/Terryc21/prompter): rewrite prompts before running them
 - [**skill-reviewer**](https://github.com/Terryc21/skill-reviewer): candid reviews of other skills
 - [**tutorial-creator**](https://github.com/Terryc21/tutorial-creator): lessons from your own code
