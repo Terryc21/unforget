@@ -26,7 +26,7 @@ Every developer defers things. The problem isn't the deferral. The problem is th
 
 - a `Deferred.md` at the repo root
 - date-prefixed plan files in some "deferred" folder
-- audit-tool ledgers (radar-suite, ESLint TODO comments, etc.)
+- audit-tool ledgers (`.radar-suite/` from time-bomb and ui-enhancer, ESLint TODO comments, etc.)
 - Slack DMs to yourself
 - comments in code (`// TODO: come back to this`)
 - memory files for AI assistants

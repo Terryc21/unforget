@@ -14,13 +14,13 @@ This is a **workflow that chains three skills**, not a single command. It's docu
 
 1. **Surface** — `/unforget` (this skill) shows you a row that's been deferred. You're about to mark it Fixed because you think you fixed it (or someone else did).
 
-2. **Verify** — Before trusting the closure, confirm the fix is real and the anti-pattern is actually gone from the current code. Use `/radar-suite focus on <symbol>` (or read the file directly) to check. **Stale Open rows are surprisingly common.** A fix can ship without anyone updating the ledger; six weeks later the row still says Open and a future audit assumes it's a live bug.
+2. **Verify** — Before trusting the closure, confirm the fix is real and the anti-pattern is actually gone from the current code. Re-run the auditor that produced the finding (for example `/time-bomb` or `/ui-enhancer`), or read the file directly, to check. **Stale Open rows are surprisingly common.** A fix can ship without anyone updating the ledger; six weeks later the row still says Open and a future audit assumes it's a live bug.
 
 3. **Generalize** — If the fix replaced an anti-pattern with a corrected pattern, the same anti-pattern likely exists elsewhere in the codebase. Use `/bug-echo` with a one-sentence description of what the fix replaced. bug-echo scans the entire codebase for the same shape and rates each match BUG / OK / REVIEW. The output is bugs **that haven't fired yet** but are sitting in code with the same crash conditions as the one you just fixed.
 
 ### Why this loop is high-leverage
 
-A standard audit skill (radar-suite, ESLint, custom linters) finds bugs by matching against a pre-built pattern catalog. The catalog reflects what the audit author thought was a bug at the time the rule was written.
+A standard audit skill (time-bomb, ESLint, custom linters) finds bugs by matching against a pre-built pattern catalog. The catalog reflects what the audit author thought was a bug at the time the rule was written.
 
 The post-fix sweep finds bugs by matching against a pattern that **just demonstrated it was a real bug in your specific codebase**. The fix is the proof. Pattern matching after a real fix is dramatically more accurate than pattern matching from theory.
 
@@ -31,7 +31,7 @@ The other half of the leverage: bugs that haven't crashed yet are the highest-RO
 A real-world run from the unforget development codebase:
 
 1. **Surface:** `/unforget` showed an Open row "iPhone crash tap item: collapsibleSectionsStack" (had been Open for a month).
-2. **Verify:** `/radar-suite focus on collapsibleSectionsStack` reported the bug had actually been fixed weeks earlier in two commits. The current code already had the corrected pattern. The UNFORGET row was stale. Marked Fixed with the historical narrative captured in the detail block.
+2. **Verify:** `/radar-suite focus on collapsibleSectionsStack` (a router since retired; today, re-run the auditor that produced the finding) reported the bug had actually been fixed weeks earlier in two commits. The current code already had the corrected pattern. The UNFORGET row was stale. Marked Fixed with the historical narrative captured in the detail block.
 3. **Generalize:** Extracted the anti-pattern in one sentence ("VStack with 12+ if-conditional children in one scope can crash on physical iPhone with SubstGenericParametersFromMetadata") and ran `/bug-echo` with that description. bug-echo found one BUG (a list-row view with the same density) and three WATCH sites (10–12 conditionals each, near the threshold). The list-row bug had never crashed because users hadn't accumulated enough records yet — but the conditions were identical. Fixed with the same split pattern.
 
 Three skills, one loop. Total time: ~90 minutes. The unfired list-row bug — invisible to every standard audit because it hadn't fired — was the highest-leverage finding in the cycle.
@@ -49,8 +49,9 @@ The verify + generalize steps above map to unforget's companion **functions** �
 `audit-reverify` (verify the closure is real) and `post-fix-sibling-scan` (generalize
 the fix). Their skill mappings and URLs live in **one place**, the global companion
 manifest (`reference/skill-handoffs.md`), NOT hardcoded at this trigger. The
-shipped-default fillers are radar-suite and bug-echo respectively, but the user can
-map either function to an Axiom auditor or any other skill in the manifest. To surface
+shipped default fills `post-fix-sibling-scan` with bug-echo and leaves `audit-reverify`
+unset (map it to the auditor that produced the finding); the user can map either
+function to an Axiom auditor or any other skill in the manifest. To surface
 the right expression (run the command if installed; one soft pointer with the URL if
 not; nothing invented if unset), resolve the function against what the session reports
 invocable:

@@ -164,7 +164,7 @@ The user can skip any surface entirely. Nothing is forced.
 
 For each row that the user agreed to import, the skill auto-fills as many of the 10 columns as it can infer.
 
-**Format-aware mapping** is preferred over prose-based heuristics. When the source has a structured format (radar-suite YAML ledgers with explicit `status`/`urgency`/`severity` fields; ESLint-disable directives with rule names; etc.), parse the structured fields directly. Fall back to prose heuristics only when the source is unstructured (plain markdown, code comments).
+**Format-aware mapping** is preferred over prose-based heuristics. When the source has a structured format (`.radar-suite/` YAML ledgers with explicit `status`/`urgency`/`severity` fields; ESLint-disable directives with rule names; etc.), parse the structured fields directly. Fall back to prose heuristics only when the source is unstructured (plain markdown, code comments).
 
 | Column | Inferred from |
 |---|---|

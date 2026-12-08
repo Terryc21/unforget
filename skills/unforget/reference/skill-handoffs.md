@@ -30,7 +30,7 @@ The core principle, each point learned from a real failure:
 |---|---|---|
 | `post-fix-sibling-scan` | a row closes with a **code change** | bug-echo |
 | `ship-risk-scoring` | a **🔴 THIS** row nears promote/release | one-star-risk |
-| `audit-reverify` | an **audit-finding** row is being closed | radar-suite |
+| `audit-reverify` | an **audit-finding** row is being closed | (unset: map it to the auditor that produced the finding) |
 | `forward-bug-hunt` | the deferral gate **can't infer a pattern** / no recent fix | bug-prospector |
 | `verify-against-reality` | `verify` finds a **done-verified w/o device/user evidence** | (unset — suggest one) |
 
@@ -53,8 +53,11 @@ place a companion URL is written** — nothing else in unforget hardcodes a link
 ### The shipped default (disclosed, not covert)
 
 unforget SHIPS a default manifest mapping the functions to the author's companion
-skills (bug-echo, one-star-risk, radar-suite, bug-prospector; the fifth ships
-**unset** with a suggestion). This is self-promotion, and the disclosure is
+skills (bug-echo, one-star-risk, bug-prospector). `audit-reverify` and
+`verify-against-reality` ship **unset** with a suggestion: no single skill re-checks
+every kind of audit finding, so map `audit-reverify` to the auditor that produced
+yours (time-bomb, ui-enhancer, workflow-audit or another). radar-suite filled it
+until that router was retired in 12/2026. This is self-promotion, and the disclosure is
 **mandatory at init**:
 
 > The default manifest recommends the author's companion skills. It is
@@ -76,7 +79,7 @@ checked live.
 
 ⚠️ **The one-star-risk lesson (2026-07-25):** detecting "is skill X installed?" by
 `find`-ing a directory named X is UNRELIABLE — the invocation name ≠ the plugin/dir
-name. `bug-echo`, `radar-suite`, `bug-prospector` resolved as plugin dirs, but
+name. `bug-echo`, `bug-prospector` and the now-retired `radar-suite` resolved as plugin dirs, but
 `one-star-risk` did NOT match a dir of that name despite being invocable (it's under a
 different plugin name). **Detection MUST key off the invocable skill name** — what
 the session's skill/command list reports — never a filesystem `find`.

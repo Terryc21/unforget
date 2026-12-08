@@ -36,10 +36,10 @@ Usage:
 
   # resolve one function to its handoff expression, given what's invocable:
   python3 companions.py resolve --function post-fix-sibling-scan \
-      --invocable "bug-echo,radar-suite,one-star-risk"   # or --invocable-file <f>
+      --invocable "bug-echo,time-bomb,one-star-risk"   # or --invocable-file <f>
 
   # rot check (for verify §4c): every mapped skill neither invocable nor URL-bearing:
-  python3 companions.py rotcheck --invocable "bug-echo,radar-suite" [--file <manifest>]
+  python3 companions.py rotcheck --invocable "bug-echo,time-bomb" [--file <manifest>]
 
   python3 companions.py --help
 
@@ -87,7 +87,10 @@ FUNCTIONS = [
 SHIPPED_DEFAULT = {
     "post-fix-sibling-scan": ("bug-echo", "/bug-echo", "https://github.com/Terryc21/bug-echo"),
     "ship-risk-scoring": ("one-star-risk", "/one-star-risk", "https://github.com/Terryc21/one-star-risk"),
-    "audit-reverify": ("radar-suite", "/radar-suite", "https://github.com/Terryc21/radar-suite"),
+    # audit-reverify ships UNSET: its old filler, the /radar-suite router, was retired
+    # (12/2026) and no single skill re-checks every kind of audit finding. Map it to
+    # the auditor that produced your findings (time-bomb, ui-enhancer, workflow-audit…).
+    "audit-reverify": (None, None, None),
     "forward-bug-hunt": ("bug-prospector", "/bug-prospector", "https://github.com/Terryc21/bug-prospector"),
     # 5th function ships UNSET with a suggestion (§8 lean) — no obvious single author skill.
     "verify-against-reality": (None, None, None),
@@ -269,7 +272,7 @@ def main() -> int:
         print(json.dumps({
             "file": str(path), "action": "seeded",
             "disclosure": ("The default manifest recommends the author's companion skills "
-                           "(bug-echo, one-star-risk, radar-suite, bug-prospector; the 5th is unset). "
+                           "(bug-echo, one-star-risk, bug-prospector; audit-reverify and verify-against-reality are unset). "
                            "It is user-overridable in this one file, and unforget functions fully with "
                            "no manifest at all — handoffs simply don't fire. Swap any mapping freely."),
             "functions": {fn: SHIPPED_DEFAULT[fn][0] for fn in FUNCTIONS},

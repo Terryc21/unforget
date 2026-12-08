@@ -86,7 +86,7 @@ When `/unforget edit <ID> --status=done` closes a row, unforget MAY offer a **co
 
 **Which function fires:**
 - closing a **code fix** (non-trivial closure) → `post-fix-sibling-scan` (default: bug-echo — generalize the fix, find its siblings).
-- closing an **audit-finding** row → `audit-reverify` (default: radar-suite — confirm it held).
+- closing an **audit-finding** row → `audit-reverify` (ships unset; map it to the auditor that produced the finding, e.g. time-bomb or ui-enhancer, to confirm it held).
 
 **How to express it** — resolve the function against what the session reports invocable, and say the resolver's `expression` verbatim:
 

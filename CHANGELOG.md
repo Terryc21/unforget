@@ -1,5 +1,16 @@
 # Changelog
 
+### Unreleased: retired radar-suite router no longer recommended
+
+- The `audit-reverify` companion function ships unset. Its default was `/radar-suite`, a router
+  retired when radar-suite was archived (12/2026); no single skill re-checks every kind of audit
+  finding, so map it in the companion manifest to the auditor that produced yours (time-bomb,
+  ui-enhancer, workflow-audit or another). A manifest already seeded with radar-suite keeps it
+  until edited; `rotcheck` flags it once radar-suite is no longer invocable.
+- The post-fix sweep, promotion and closure docs say "re-run the auditor that produced the
+  finding" instead of `/radar-suite focus on <symbol>`. The `.radar-suite/` state folder,
+  still written by time-bomb and ui-enhancer, is read as before.
+
 ### Unreleased: added columns in annotations
 
 - An annotation may carry an `extra` object of the user's own columns (for example
