@@ -1,6 +1,8 @@
 # Changelog
 
-### Unreleased: retired radar-suite router no longer recommended
+### v2.16.0: reach checks, a report that accounts for every row, rows as JSON, and no retired radar router (2026-12-08) · minor
+
+#### Retired radar-suite router no longer recommended
 
 - The `audit-reverify` companion function ships unset. Its default was `/radar-suite`, a router
   retired when radar-suite was archived (12/2026); no single skill re-checks every kind of audit
@@ -11,7 +13,7 @@
   finding" instead of `/radar-suite focus on <symbol>`. The `.radar-suite/` state folder,
   still written by time-bomb and ui-enhancer, is read as before.
 
-### Unreleased: added columns in annotations
+#### Added columns in annotations
 
 - An annotation may carry an `extra` object of the user's own columns (for example
   `{"Reviewed": true, "Review date": "2026-12-20"}`): string, number or boolean values. The
@@ -23,7 +25,7 @@
   compared by letters and digits only, so an added column can never act as a second ledger.
   Added values never change status, target, blocker membership or selection.
 
-### Unreleased: rows as JSON
+#### Rows as JSON
 
 - `html_report.py --rows-json FILE` also writes the report's rows as JSON: the table's rows in
   the table's order, after filters, sorting, the limit and annotations, with the report's
@@ -32,7 +34,7 @@
   second ledger parser. Each row also says whether it is parked and why. The stdout JSON adds
   `rows_json`.
 
-### Unreleased: views account for every row
+#### Views account for every row
 
 - The HTML report prints one line above the table that accounts for every row it read: how
   many fell outside its filters (by filter), how many the view hid, how many are set aside by
@@ -48,7 +50,7 @@
 - Reviewed as collabo item ledger-thinning (design accepted by the reviewer with two
   conditions, both covered by tests here).
 
-### Unreleased: HTML report circles and pictographs
+#### HTML report circles and pictographs
 
 - Every rating level in the HTML report is one circle the page draws, beside the level word:
   red, blue, yellow or white, never green or orange, and no triangles or diamonds. Likelihood
@@ -63,7 +65,7 @@
 - Text with no pictographs comes back exactly as written: only the parentheses and spaces an
   emoji removal leaves behind are tidied (the first version also rewrote `save()` as `save`).
 
-### Unreleased: HTML report, phases 1 to 3
+#### HTML report, phases 1 to 3
 
 - Phase 1 (d96f032): `|---|` separator lines no longer warn as unread rows; annotations may
   carry `claimed_status`, `evidence_path` and `as_of`, checked at each build (`--stale-after`,
@@ -88,7 +90,7 @@
   counts and the `--file` to add each (stdout JSON `other_ledgers`).
 - A lone `~` is kept in rating cells ("~13 files").
 
-### Unreleased: reach checks
+#### Reach checks
 
 - A row rated rare or improbable only because today's code cannot reach it can carry
   `**Reachable when:**` (the event) and `**Reach check:**` (a read-only command, then
