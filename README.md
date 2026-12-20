@@ -481,7 +481,7 @@ some rows, renaming or reordering the core columns, and splitting UNFORGET.md in
 follow. Type `/unforget add "..."` and it adds a row to your file and tells you what it did.
 Nothing to memorise, and the file stays plain markdown you can edit yourself.
 
-**Terry Nyberg**, [Coffee & Code LLC](https://stuffolio.app/). It came out of
+**Terry Nyberg**, [Dark Roast Coding LLC](https://darkroastcoding.com/). It came out of
 [Stuffolio](https://stuffolio.app), where deferred work had spread across five different places
 and pre-release prep meant checking all of them. If unforget has caught something for you,
 [a coffee](https://buymeacoffee.com/stuffolio) is appreciated, though a note about how it went
