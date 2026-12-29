@@ -481,10 +481,12 @@ some rows, renaming or reordering the core columns, and splitting UNFORGET.md in
 follow. Type `/unforget add "..."` and it adds a row to your file and tells you what it did.
 Nothing to memorise, and the file stays plain markdown you can edit yourself.
 
+<p>
 <a href="https://darkroastcoding.com/"><picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/dark-roast-coding-logo-dark.png">
   <img src=".github/assets/dark-roast-coding-logo-light.png" width="96" alt="Dark Roast Coding logo">
 </picture></a>
+</p>
 
 **Terry Nyberg**, [Dark Roast Coding LLC](https://darkroastcoding.com/). It came out of
 [Stuffolio](https://stuffolio.app), where deferred work had spread across five different places
